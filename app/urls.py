@@ -1,0 +1,89 @@
+from django.urls import path
+from django.views.generic import TemplateView
+from .views import *
+
+urlpatterns  = [
+    path('', TemplateView.as_view(template_name='home.html'), name='home'),
+
+    # Pages
+
+    # API Endpoints
+    path('api/auth/register/', register_view, name='register_api'),
+    path('api/auth/login/', login_view, name='login_api'),
+    path('api/auth/logout/', logout_view, name='logout_api'),
+    path('api/auth/profile/', user_profile_view, name='profile_api'),
+    path('api/auth/refresh/', refresh_token_view, name='refresh_api'),
+    path('api/pick-number/status/', pick_number_status_api, name='pick_number_status_api'),
+    path('api/pick-number/', pick_number_api, name='pick_number_api'),
+    path('api/wallet/', wallet_data_api, name='wallet_api'),
+    path('api/withdrawal/', request_withdrawal, name='request_withdrawal'),
+    path('api/referral-stats/', referral_stats, name='referral_stats'),
+    path('api/referral-stats-v2/', referral_stats_api, name='referral_stats_api'),
+    path('api/referral-register/', process_referral_registration, name='referral_register'),
+    path('api/referral-activity/', update_referral_activity, name='referral_activity'),
+    path('api/leaderboard/', leaderboard_api, name='leaderboard_api'),
+    path('api/winners/search/', search_winners_api, name='search_winners'),
+    path('api/winners/<int:winner_id>/', winner_details_api, name='winner_details'),
+    path('api/winners/top/', top_winners_api, name='top_winners'),
+    path('api/number-history/', number_history_api, name='number_history'),
+    path('api/pick-history/', pick_history_api, name='pick_history_api'),
+    path('api/withdrawal-history/', withdrawal_history_api, name='withdrawal_history_api'),
+    path('api/referral/referred-users/', referred_users_list, name='referred_users_list'),
+    path('api/winners/by-date/', daily_winners_by_date_api, name='daily_winners_by_date'),
+    path('api/profile/upi/', upi_profile_api, name='upi_profile_api'),
+    path('api/admin/withdrawal/<int:withdrawal_id>/', get_withdrawal_detail, name='withdrawal_detail'),
+    path('api/admin/withdrawal/<int:withdrawal_id>/upload-proof/', upload_payment_proof, name='upload_payment_proof'),
+    path('api/admin/withdrawal/<int:withdrawal_id>/reject/', reject_withdrawal, name='reject_withdrawal'),
+    path('api/spin/', spin_wheel, name='spin_wheel'),
+    path('api/spin/chances/', extra_chances_status, name='extra_chances_status'),
+
+     # Ad endpoints
+    path('api/ads/check-limit/', check_ad_limit, name='check_ad_limit'),
+    path('api/ads/record-watch/', record_ad_watch, name='record_ad_watch'),
+    
+    # Dashboard & Stats
+    path('api/dashboard/stats/', get_dashboard_stats, name='dashboard_stats'),
+    path('api/user/stats/', get_user_stats, name='user_stats'),
+    path('api/winners/recent/', get_recent_winners, name='recent_winners'),
+
+    #admin urls
+    path('api/admin/dashboard/', admin_dashboard_api, name='admin_dashboard_api'),
+    path('api/admin/users/', manage_users_api, name='manage_users_api'),
+    path('api/admin/all-picks/', admin_all_picks_api, name='admin_all_picks_api'),
+    path('api/admin/least-picked/', least_picked_number_api, name='least_picked_number_api'),
+    path('api/admin/set-winning-number/', set_winning_number_api, name='set_winning_number_api'),
+
+    path('api/admin/daily-winners/', admin_daily_winners, name='admin_daily_winners'),
+    path('api/admin/users-wallets/', admin_users_wallets, name='admin_users_wallets'),
+    path('api/admin/prize-config/', admin_prize_config, name='admin_prize_config'),
+    path('api/admin/lucky-number-history/', admin_lucky_number_history, name='lucky_number_history'),
+    path('api/admin/announce-winners/', admin_announce_winners, name='announce_winners'),
+    path('api/admin/payment-requests/', admin_payment_requests, name='payment_requests'),
+    path(
+        'api/prize-pool/',
+        today_prize_pool_api,
+        name='today_prize_pool_api'
+    ),
+
+    # Forgot Password
+    path('api/auth/forgot-password/', forgot_password, name='forgot_password'),
+    path('api/auth/verify-otp/', verify_otp, name='verify_otp'),
+    path('api/auth/reset-password/', reset_password, name='reset_password'),
+
+    # Register otp login
+    path('api/auth/register/initiate/', initiate_registration, name='initiate_registration'),
+    path('api/auth/register/verify-otp/', verify_registration_otp, name='verify_registration_otp'),
+    path('api/auth/check-device/', check_device_fingerprint, name='check_device_fingerprint'),
+    path('api/support/', support_request, name='support_request'),
+
+    # Winner announcement popup
+    path('api/winner-popup/', winner_popup, name='winner_popup'),
+    path('api/winner-popup/seen/',mark_popup_seen, name='mark_popup_seen'),
+    path('api/leaderboard-status/', leaderboard_status, name='leaderboard_status'),
+    
+    path('api/today-winners/', today_winners_api, name='today_winners_api'),
+
+    path('api/winners-history/',winners_history_api, name='winners_history_api'),
+
+    path('api/daily-winners/<int:result_id>/',daily_winners_details, name='daily_winners_details'),
+]

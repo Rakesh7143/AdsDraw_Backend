@@ -1,0 +1,2073 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard | AdDraw — Watch. Pick. Win. Real Money Daily 🎯</title>
+    <meta name="description" content="AdDraw Dashboard — Track your daily predictions, streaks, wallet, and winnings.">
+    <meta name="theme-color" content="#6C63FF">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+        rel="stylesheet">
+    <style>
+        :root {
+            --primary: #6C63FF;
+            --primary-dark: #5A52D5;
+            --primary-light: #8B5CF6;
+            --primary-lighter: #EDE9FE;
+            --primary-bg: #F5F3FF;
+            --accent-gold: #FBBF24;
+            --accent-gold-dark: #F59E0B;
+            --accent-gold-light: #FEF3C7;
+            --bg-page: #F8FAFC;
+            --bg-card: #FFFFFF;
+            --bg-surface: #F1F5F9;
+            --text-dark: #1E293B;
+            --text-secondary: #64748B;
+            --text-muted: #94A3B8;
+            --text-light: #CBD5E1;
+            --success: #22C55E;
+            --success-light: #DCFCE7;
+            --danger: #EF4444;
+            --danger-light: #FEE2E2;
+            --warning: #F59E0B;
+            --warning-light: #FEF3C7;
+            --info: #3B82F6;
+            --info-light: #DBEAFE;
+            --border: #E2E8F0;
+            --border-light: #F1F5F9;
+            --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+            --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.05);
+            --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.07);
+            --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.09);
+            --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.11);
+            --shadow-gold: 0 8px 32px rgba(251, 191, 36, 0.25);
+            --shadow-purple: 0 8px 32px rgba(108, 99, 255, 0.22);
+            --radius-xs: 8px;
+            --radius-sm: 12px;
+            --radius-md: 16px;
+            --radius-lg: 20px;
+            --radius-xl: 24px;
+            --radius-2xl: 28px;
+            --radius-full: 50px;
+            --font-heading: 'Plus Jakarta Sans', 'Outfit', sans-serif;
+            --font-body: 'Inter', sans-serif;
+            --transition-fast: 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+            --transition-smooth: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            --transition-bounce: 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+            --transition-spring: 0.55s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html {
+            scroll-behavior: smooth;
+            font-size: 16px;
+        }
+
+        body {
+            background: var(--bg-page);
+            color: var(--text-dark);
+            font-family: var(--font-body);
+            line-height: 1.6;
+            overflow-x: hidden;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            min-height: 100vh;
+            padding-bottom: 80px;
+        }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar {
+            width: 5px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #CBD5E1;
+            border-radius: 10px;
+        }
+
+        /* ===== TOP NAVBAR ===== */
+        .top-nav {
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            background: rgba(255, 255, 255, 0.82);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-bottom: 1px solid var(--border);
+            padding: 0.65rem 0;
+            box-shadow: var(--shadow-xs);
+        }
+
+        .top-nav-inner {
+            max-width: 1320px;
+            margin: 0 auto;
+            padding: 0 1.5rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+        }
+
+        .logo-area {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            cursor: pointer;
+            text-decoration: none;
+            flex-shrink: 0;
+        }
+
+        .logo-icon {
+            width: 38px;
+            height: 38px;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            border-radius: var(--radius-xs);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 900;
+            font-size: 1.1rem;
+            color: #fff;
+            box-shadow: 0 4px 14px rgba(108, 99, 255, 0.25);
+        }
+
+        .logo-text {
+            font-family: var(--font-heading);
+            font-weight: 800;
+            font-size: 1.3rem;
+            letter-spacing: -0.4px;
+            color: var(--text-dark);
+        }
+
+        .logo-text span {
+            color: var(--primary);
+        }
+
+        .desktop-nav-links {
+            display: flex;
+            align-items: center;
+            gap: 0.2rem;
+            list-style: none;
+            flex-wrap: wrap;
+        }
+
+        .desktop-nav-links a {
+            color: var(--text-secondary);
+            text-decoration: none;
+            font-size: 0.8rem;
+            font-weight: 500;
+            padding: 0.4rem 0.7rem;
+            border-radius: var(--radius-xs);
+            transition: all var(--transition-fast);
+            white-space: nowrap;
+            letter-spacing: 0.1px;
+        }
+
+        .desktop-nav-links a:hover,
+        .desktop-nav-links a.active {
+            color: var(--primary);
+            background: var(--primary-bg);
+        }
+
+        .desktop-nav-links a.active {
+            font-weight: 600;
+        }
+
+        .nav-right {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            flex-shrink: 0;
+        }
+
+        .notif-btn {
+            position: relative;
+            cursor: pointer;
+            font-size: 1.25rem;
+            color: var(--text-secondary);
+            transition: var(--transition-fast);
+            background: none;
+            border: none;
+            padding: 0.4rem;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .notif-btn:hover {
+            color: var(--primary);
+            background: var(--primary-bg);
+        }
+
+        .notif-dot {
+            position: absolute;
+            top: 7px;
+            right: 7px;
+            width: 9px;
+            height: 9px;
+            background: var(--danger);
+            border-radius: 50%;
+            border: 2px solid #fff;
+            animation: pulse-dot 2s ease-in-out infinite;
+        }
+
+        @keyframes pulse-dot {
+
+            0%,
+            100% {
+                box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6);
+            }
+
+            50% {
+                box-shadow: 0 0 0 9px rgba(239, 68, 68, 0);
+            }
+        }
+
+        .profile-avatar {
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 0.85rem;
+            color: #fff;
+            cursor: pointer;
+            transition: var(--transition-smooth);
+            border: 2px solid transparent;
+            flex-shrink: 0;
+        }
+
+        .profile-avatar:hover {
+            border-color: var(--primary-light);
+            box-shadow: var(--shadow-purple);
+            transform: scale(1.05);
+        }
+
+        .hamburger {
+            display: none;
+            flex-direction: column;
+            gap: 5px;
+            cursor: pointer;
+            background: none;
+            border: none;
+            padding: 0.4rem;
+            z-index: 101;
+        }
+
+        .hamburger span {
+            width: 24px;
+            height: 2.5px;
+            background: var(--text-dark);
+            border-radius: 2px;
+            transition: var(--transition-smooth);
+        }
+
+        .hamburger.active span:nth-child(1) {
+            transform: rotate(45deg) translate(5px, 5px);
+        }
+
+        .hamburger.active span:nth-child(2) {
+            opacity: 0;
+        }
+
+        .hamburger.active span:nth-child(3) {
+            transform: rotate(-45deg) translate(5px, -5px);
+        }
+
+        /* Mobile Sidebar */
+        .mobile-sidebar {
+            position: fixed;
+            top: 0;
+            right: -320px;
+            width: 290px;
+            height: 100vh;
+            background: #fff;
+            z-index: 200;
+            transition: right var(--transition-smooth);
+            border-left: 1px solid var(--border);
+            padding: 5rem 1.5rem 2rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.3rem;
+            overflow-y: auto;
+            box-shadow: var(--shadow-xl);
+        }
+
+        .mobile-sidebar.open {
+            right: 0;
+        }
+
+        .mobile-sidebar a {
+            color: var(--text-secondary);
+            text-decoration: none;
+            font-size: 0.88rem;
+            font-weight: 500;
+            padding: 0.65rem 1rem;
+            border-radius: var(--radius-sm);
+            transition: var(--transition-fast);
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+        }
+
+        .mobile-sidebar a:hover,
+        .mobile-sidebar a.active {
+            color: var(--primary);
+            background: var(--primary-bg);
+        }
+
+        .sidebar-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.45);
+            z-index: 199;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity var(--transition-smooth);
+        }
+
+        .sidebar-overlay.show {
+            opacity: 1;
+            pointer-events: all;
+        }
+
+        /* ===== MAIN CONTAINER ===== */
+        .main-container {
+            max-width: 1320px;
+            margin: 0 auto;
+            padding: 1.5rem 1.5rem 2rem;
+        }
+
+        /* ===== DASHBOARD HEADER ===== */
+        .dashboard-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 1.5rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.5rem;
+        }
+
+        .welcome-section h1 {
+            font-family: var(--font-heading);
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: var(--text-dark);
+            letter-spacing: -0.3px;
+            margin-bottom: 0.2rem;
+        }
+
+        .welcome-section h1 span {
+            color: var(--primary);
+        }
+
+        .welcome-section p {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            font-weight: 400;
+        }
+
+        .hero-stat-cards {
+            display: flex;
+            gap: 0.8rem;
+            flex-wrap: wrap;
+        }
+
+        .mini-stat-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 0.9rem 1.2rem;
+            min-width: 130px;
+            text-align: center;
+            box-shadow: var(--shadow-sm);
+            transition: all var(--transition-smooth);
+            cursor: default;
+        }
+
+        .mini-stat-card:hover {
+            box-shadow: var(--shadow-md);
+            transform: translateY(-3px);
+            border-color: var(--primary-lighter);
+        }
+
+        .mini-stat-card .ms-icon {
+            font-size: 1.5rem;
+            margin-bottom: 0.3rem;
+        }
+
+        .mini-stat-card .ms-label {
+            font-size: 0.68rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-muted);
+            font-weight: 600;
+        }
+
+        .mini-stat-card .ms-value {
+            font-family: var(--font-heading);
+            font-size: 1.3rem;
+            font-weight: 700;
+            color: var(--text-dark);
+            letter-spacing: -0.3px;
+        }
+
+        .mini-stat-card .ms-value.gold {
+            color: var(--accent-gold-dark);
+        }
+
+        .mini-stat-card .ms-value.purple {
+            color: var(--primary);
+        }
+
+        .mini-stat-card.prize-card {
+            background: linear-gradient(135deg, #FFFBEB 0%, #FFF7ED 50%, #FFFFFF 100%);
+            border-color: #FDE68A;
+        }
+
+        .mini-stat-card.streak-card {
+            background: linear-gradient(135deg, #FFF7ED 0%, #FFF1F2 50%, #FFFFFF 100%);
+            border-color: #FECACA;
+        }
+
+        /* ===== INFO ROW ===== */
+        .info-row {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+        }
+
+        .info-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 1.2rem 1.4rem;
+            box-shadow: var(--shadow-sm);
+            transition: all var(--transition-smooth);
+        }
+
+        .info-card:hover {
+            box-shadow: var(--shadow-md);
+            transform: translateY(-2px);
+        }
+
+        .info-card .ic-label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1.2px;
+            color: var(--text-muted);
+            font-weight: 600;
+            margin-bottom: 0.4rem;
+        }
+
+        .info-card .ic-value {
+            font-family: var(--font-heading);
+            font-size: 1.6rem;
+            font-weight: 700;
+            letter-spacing: -0.5px;
+        }
+
+        .info-card .ic-value.prev-win {
+            color: var(--primary);
+        }
+
+        .info-card .ic-value.today-pick {
+            color: var(--accent-gold-dark);
+        }
+
+        .info-card .ic-sub {
+            font-size: 0.72rem;
+            color: var(--text-muted);
+            margin-top: 0.2rem;
+        }
+
+        .status-badge {
+            display: inline-block;
+            padding: 0.3rem 0.8rem;
+            border-radius: 50px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            letter-spacing: 0.3px;
+        }
+
+        .status-badge.submitted {
+            background: var(--success-light);
+            color: #15803D;
+        }
+
+        .status-badge.pending {
+            background: var(--warning-light);
+            color: #92400E;
+        }
+
+        .status-badge.not-played {
+            background: #F1F5F9;
+            color: #64748B;
+        }
+
+        /* ===== CTA SECTION ===== */
+        .cta-section {
+            display: flex;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.8rem;
+        }
+
+        .btn-cta {
+            flex: 1;
+            min-width: 200px;
+            padding: 1rem 2rem;
+            border-radius: var(--radius-full);
+            font-weight: 700;
+            font-size: 0.95rem;
+            cursor: pointer;
+            border: none;
+            font-family: var(--font-body);
+            letter-spacing: 0.2px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.6rem;
+            transition: all var(--transition-spring);
+            text-decoration: none;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .btn-cta-gold {
+            background: linear-gradient(135deg, #FBBF24, #F59E0B);
+            color: #1E293B;
+            box-shadow: var(--shadow-gold);
+        }
+
+        .btn-cta-gold:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 14px 40px rgba(251, 191, 36, 0.4);
+        }
+
+        .btn-cta-purple {
+            background: linear-gradient(135deg, #6C63FF, #8B5CF6);
+            color: #fff;
+            box-shadow: var(--shadow-purple);
+        }
+
+        .btn-cta-purple:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 14px 40px rgba(108, 99, 255, 0.4);
+        }
+
+        .btn-cta::after {
+            content: '';
+            position: absolute;
+            top: -50%;
+            left: -50%;
+            width: 200%;
+            height: 200%;
+            background: linear-gradient(45deg, transparent 35%, rgba(255, 255, 255, 0.2) 50%, transparent 65%);
+            animation: shimmer 3s infinite;
+        }
+
+        @keyframes shimmer {
+            0% {
+                transform: translateX(-100%) rotate(0deg);
+            }
+
+            100% {
+                transform: translateX(100%) rotate(0deg);
+            }
+        }
+
+        /* ===== QUICK ACTIONS ===== */
+        .section-title {
+            font-family: var(--font-heading);
+            font-size: 1.05rem;
+            font-weight: 700;
+            letter-spacing: -0.2px;
+            margin-bottom: 0.8rem;
+            color: var(--text-dark);
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+        }
+
+        .quick-actions-grid {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 0.8rem;
+            margin-bottom: 1.8rem;
+        }
+
+        .qa-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 1.2rem 0.8rem;
+            text-align: center;
+            cursor: pointer;
+            transition: all var(--transition-smooth);
+            text-decoration: none;
+            color: var(--text-dark);
+            box-shadow: var(--shadow-xs);
+        }
+
+        .qa-card:hover {
+            box-shadow: var(--shadow-md);
+            transform: translateY(-5px);
+            border-color: var(--primary-lighter);
+            background: #FAFBFF;
+        }
+
+        .qa-icon {
+            font-size: 1.6rem;
+            margin-bottom: 0.5rem;
+            display: block;
+        }
+
+        .qa-title {
+            font-weight: 600;
+            font-size: 0.78rem;
+            margin-bottom: 0.2rem;
+        }
+
+        .qa-desc {
+            font-size: 0.65rem;
+            color: var(--text-muted);
+            line-height: 1.4;
+        }
+
+        /* ===== CARDS GRID ===== */
+        .cards-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 1.2rem;
+            margin-bottom: 1.8rem;
+        }
+
+        .dash-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            padding: 1.4rem;
+            box-shadow: var(--shadow-sm);
+            transition: all var(--transition-smooth);
+        }
+
+        .dash-card:hover {
+            box-shadow: var(--shadow-md);
+            transform: translateY(-2px);
+        }
+
+        .dash-card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 1rem;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+        }
+
+        .dash-card-title {
+            font-family: var(--font-heading);
+            font-weight: 700;
+            font-size: 0.9rem;
+            color: var(--text-dark);
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+        }
+
+        .card-badge {
+            font-size: 0.62rem;
+            font-weight: 600;
+            padding: 0.2rem 0.6rem;
+            border-radius: 50px;
+            letter-spacing: 0.3px;
+        }
+
+        .card-badge.green {
+            background: var(--success-light);
+            color: #15803D;
+        }
+
+        .card-badge.purple {
+            background: var(--primary-bg);
+            color: var(--primary);
+        }
+
+        .card-badge.gold {
+            background: var(--accent-gold-light);
+            color: #92400E;
+        }
+
+        /* Progress */
+        .progress-wrap {
+            margin-top: 0.7rem;
+        }
+
+        .progress-info-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.68rem;
+            color: var(--text-muted);
+            margin-bottom: 0.4rem;
+            font-weight: 500;
+        }
+
+        .progress-bar {
+            height: 8px;
+            background: #F1F5F9;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        .progress-fill {
+            height: 100%;
+            border-radius: 10px;
+            transition: width 1.5s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .progress-fill.purple-fill {
+            background: linear-gradient(90deg, #6C63FF, #8B5CF6);
+            box-shadow: 0 0 8px rgba(108, 99, 255, 0.3);
+        }
+
+        .progress-fill.gold-fill {
+            background: linear-gradient(90deg, #FBBF24, #F59E0B);
+            box-shadow: 0 0 8px rgba(251, 191, 36, 0.3);
+        }
+
+        .progress-fill.streak-fill {
+            background: linear-gradient(90deg, #F97316, #EF4444);
+            box-shadow: 0 0 8px rgba(249, 115, 22, 0.3);
+        }
+
+        /* Referral */
+        .ref-code-box {
+            background: #F8FAFC;
+            border: 1.5px dashed #E2E8F0;
+            border-radius: var(--radius-sm);
+            padding: 0.6rem 1rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            margin: 0.6rem 0;
+        }
+
+        .ref-code {
+            font-family: 'Plus Jakarta Sans', monospace;
+            font-weight: 700;
+            font-size: 0.9rem;
+            color: var(--primary);
+            letter-spacing: 0.5px;
+        }
+
+        .btn-copy {
+            background: var(--primary-bg);
+            border: none;
+            color: var(--primary);
+            padding: 0.3rem 0.8rem;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 0.68rem;
+            transition: var(--transition-fast);
+            font-family: var(--font-body);
+        }
+
+        .btn-copy:hover {
+            background: #DDD6FE;
+        }
+
+        .btn-wa {
+            background: #DCFCE7;
+            border: none;
+            color: #15803D;
+            padding: 0.3rem 0.8rem;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 0.68rem;
+            transition: var(--transition-fast);
+            font-family: var(--font-body);
+        }
+
+        .btn-wa:hover {
+            background: #BBF7D0;
+        }
+
+        /* Winner mini row */
+        .winner-mini-row {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            padding: 0.5rem 0;
+            border-bottom: 1px solid var(--border-light);
+        }
+
+        .winner-mini-row:last-child {
+            border-bottom: none;
+        }
+
+        .w-avatar {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 0.65rem;
+            color: #fff;
+            flex-shrink: 0;
+        }
+
+        .w-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .w-name {
+            font-weight: 600;
+            font-size: 0.78rem;
+            color: var(--text-dark);
+        }
+
+        .w-num {
+            font-size: 0.65rem;
+            color: var(--text-muted);
+        }
+
+        .w-amount {
+            font-weight: 700;
+            color: var(--success);
+            font-size: 0.78rem;
+            white-space: nowrap;
+        }
+
+        /* Live ticker */
+        .live-ticker-wrap {
+            background: #F8FAFC;
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-sm);
+            padding: 0.45rem 0.7rem;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-top: 0.5rem;
+        }
+
+        .live-dot {
+            width: 7px;
+            height: 7px;
+            background: var(--success);
+            border-radius: 50%;
+            flex-shrink: 0;
+            animation: livePulse 1.5s ease-in-out infinite;
+        }
+
+        @keyframes livePulse {
+
+            0%,
+            100% {
+                opacity: 1;
+                box-shadow: 0 0 6px #22C55E;
+            }
+
+            50% {
+                opacity: 0.35;
+                box-shadow: 0 0 14px #22C55E;
+            }
+        }
+
+        .ticker-scroll-wrap {
+            overflow: hidden;
+            flex: 1;
+            position: relative;
+            height: 18px;
+        }
+
+        .ticker-track {
+            display: flex;
+            gap: 2rem;
+            animation: tickerScroll 20s linear infinite;
+            white-space: nowrap;
+            font-size: 0.7rem;
+            color: var(--text-secondary);
+            position: absolute;
+        }
+
+        @keyframes tickerScroll {
+            0% {
+                transform: translateX(0);
+            }
+
+            100% {
+                transform: translateX(-50%);
+            }
+        }
+
+        /* Result chips */
+        .result-chip-row {
+            display: flex;
+            gap: 0.4rem;
+            flex-wrap: wrap;
+        }
+
+        .result-chip {
+            background: #F8FAFC;
+            border: 1px solid var(--border-light);
+            border-radius: 50px;
+            padding: 0.3rem 0.7rem;
+            font-size: 0.65rem;
+            font-weight: 500;
+            color: var(--text-secondary);
+            display: flex;
+            align-items: center;
+            gap: 0.3rem;
+        }
+
+        .result-chip .rnum {
+            color: var(--primary);
+            font-weight: 700;
+            font-size: 0.7rem;
+        }
+
+        /* Achievement items */
+        .achieve-item {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            padding: 0.5rem 0;
+        }
+
+        .achieve-icon {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1rem;
+            flex-shrink: 0;
+        }
+
+        .achieve-icon.unlocked {
+            background: #DCFCE7;
+        }
+
+        .achieve-icon.locked {
+            background: #F1F5F9;
+            filter: grayscale(0.6);
+        }
+
+        .achieve-info {
+            flex: 1;
+            font-size: 0.72rem;
+        }
+
+        .achieve-info strong {
+            color: var(--text-dark);
+        }
+
+        /* Lucky numbers */
+        .lucky-num-row {
+            display: flex;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+            margin-top: 0.4rem;
+        }
+
+        .lucky-num-chip {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #FEF3C7, #FFFBEB);
+            border: 2px solid #FDE68A;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 0.85rem;
+            color: #92400E;
+            cursor: pointer;
+            transition: all var(--transition-smooth);
+        }
+
+        .lucky-num-chip:hover {
+            transform: scale(1.15);
+            box-shadow: 0 6px 20px rgba(251, 191, 36, 0.3);
+            border-color: #FBBF24;
+        }
+
+        /* Premium banner */
+        .premium-banner {
+            background: linear-gradient(135deg, #EEF2FF 0%, #F5F3FF 50%, #FFF7ED 100%);
+            border: 2px solid #DDD6FE;
+            border-radius: var(--radius-xl);
+            padding: 1.4rem 1.8rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+            box-shadow: var(--shadow-sm);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .premium-banner::before {
+            content: '';
+            position: absolute;
+            top: -40%;
+            right: -5%;
+            width: 200px;
+            height: 200px;
+            background: radial-gradient(circle, rgba(108, 99, 255, 0.08) 0%, transparent 70%);
+            border-radius: 50%;
+        }
+
+        .premium-badge {
+            display: inline-block;
+            background: linear-gradient(135deg, #6C63FF, #8B5CF6);
+            color: #fff;
+            padding: 0.25rem 0.8rem;
+            border-radius: 50px;
+            font-weight: 700;
+            font-size: 0.65rem;
+            letter-spacing: 0.5px;
+            margin-bottom: 0.4rem;
+        }
+
+        .premium-banner h3 {
+            font-family: var(--font-heading);
+            font-weight: 700;
+            font-size: 1rem;
+            margin-bottom: 0.2rem;
+            position: relative;
+        }
+
+        .premium-banner p {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            position: relative;
+        }
+
+        .btn-upgrade {
+            background: linear-gradient(135deg, #6C63FF, #5A52D5);
+            color: #fff;
+            padding: 0.6rem 1.5rem;
+            border-radius: 50px;
+            font-weight: 700;
+            font-size: 0.8rem;
+            border: none;
+            cursor: pointer;
+            transition: var(--transition-smooth);
+            font-family: var(--font-body);
+            box-shadow: var(--shadow-purple);
+            white-space: nowrap;
+        }
+
+        .btn-upgrade:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 14px 36px rgba(108, 99, 255, 0.4);
+        }
+
+        /* Footer */
+        .dash-footer {
+            border-top: 1px solid var(--border);
+            padding: 2rem 0 1rem;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1.5rem;
+            justify-content: space-between;
+            font-size: 0.72rem;
+            color: var(--text-muted);
+        }
+
+        .dash-footer a {
+            color: var(--text-muted);
+            text-decoration: none;
+            transition: color var(--transition-fast);
+        }
+
+        .dash-footer a:hover {
+            color: var(--primary);
+        }
+
+        .footer-links-row {
+            display: flex;
+            gap: 1.2rem;
+            flex-wrap: wrap;
+        }
+
+        /* Bottom Mobile Nav */
+        .bottom-nav {
+            display: none;
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: rgba(255, 255, 255, 0.94);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-top: 1px solid var(--border);
+            z-index: 150;
+            padding: 0.4rem 0.6rem;
+            padding-bottom: max(0.4rem, env(safe-area-inset-bottom));
+            box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.04);
+        }
+
+        .bottom-nav-inner {
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            max-width: 500px;
+            margin: 0 auto;
+        }
+
+        .bn-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.15rem;
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 0.58rem;
+            font-weight: 500;
+            cursor: pointer;
+            background: none;
+            border: none;
+            font-family: var(--font-body);
+            padding: 0.25rem;
+            transition: var(--transition-fast);
+        }
+
+        .bn-item .bn-icon {
+            font-size: 1.15rem;
+        }
+
+        .bn-item.active {
+            color: var(--primary);
+        }
+
+        .bn-item.cta-center .bn-icon {
+            width: 46px;
+            height: 46px;
+            background: linear-gradient(135deg, #FBBF24, #F59E0B);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.2rem;
+            color: #1E293B;
+            box-shadow: 0 6px 22px rgba(251, 191, 36, 0.4);
+            margin-top: -14px;
+        }
+
+        /* Toast */
+        .toast {
+            position: fixed;
+            bottom: 100px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #1E293B;
+            color: #fff;
+            padding: 0.75rem 1.5rem;
+            border-radius: 50px;
+            font-weight: 600;
+            font-size: 0.8rem;
+            z-index: 300;
+            box-shadow: var(--shadow-lg);
+            animation: toastIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), toastOut 0.4s ease 2.5s forwards;
+            pointer-events: none;
+            white-space: nowrap;
+        }
+
+        @keyframes toastIn {
+            from {
+                opacity: 0;
+                transform: translateX(-50%) translateY(25px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateX(-50%) translateY(0);
+            }
+        }
+
+        @keyframes toastOut {
+            from {
+                opacity: 1;
+                transform: translateX(-50%) translateY(0);
+            }
+
+            to {
+                opacity: 0;
+                transform: translateX(-50%) translateY(25px);
+            }
+        }
+
+        /* Scroll reveal */
+        .reveal {
+            opacity: 0;
+            transform: translateY(28px);
+            transition: all 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .reveal.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        /* Confetti canvas */
+        #confetti-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 9999;
+        }
+
+        /* Responsive */
+        @media (max-width: 1100px) {
+            .cards-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .quick-actions-grid {
+                grid-template-columns: repeat(3, 1fr);
+            }
+
+            .info-row {
+                grid-template-columns: repeat(3, 1fr);
+            }
+        }
+
+        @media (max-width: 768px) {
+            .desktop-nav-links {
+                display: none;
+            }
+
+            .hamburger {
+                display: flex;
+            }
+
+            .dashboard-header {
+                flex-direction: column;
+            }
+
+            .hero-stat-cards {
+                width: 100%;
+                justify-content: stretch;
+            }
+
+            .mini-stat-card {
+                flex: 1;
+                min-width: 0;
+            }
+
+            .info-row {
+                grid-template-columns: 1fr 1fr;
+                gap: 0.6rem;
+            }
+
+            .info-row .info-card:last-child {
+                grid-column: span 2;
+            }
+
+            .cards-grid {
+                grid-template-columns: 1fr;
+                gap: 0.8rem;
+            }
+
+            .quick-actions-grid {
+                grid-template-columns: repeat(3, 1fr);
+                gap: 0.5rem;
+            }
+
+            .cta-section {
+                flex-direction: column;
+            }
+
+            .btn-cta {
+                width: 100%;
+            }
+
+            .bottom-nav {
+                display: block;
+            }
+
+            body {
+                padding-bottom: 90px;
+            }
+
+            .premium-banner {
+                flex-direction: column;
+                text-align: center;
+            }
+
+            .dash-footer {
+                flex-direction: column;
+                text-align: center;
+                gap: 0.8rem;
+            }
+
+            .footer-links-row {
+                justify-content: center;
+            }
+        }
+
+        @media (max-width: 480px) {
+            .info-row {
+                grid-template-columns: 1fr;
+            }
+
+            .info-row .info-card:last-child {
+                grid-column: span 1;
+            }
+
+            .quick-actions-grid {
+                grid-template-columns: repeat(2, 1fr);
+                gap: 0.4rem;
+            }
+
+            .hero-stat-cards {
+                flex-direction: column;
+                width: 100%;
+            }
+
+            .mini-stat-card {
+                width: 100%;
+            }
+
+            .main-container {
+                padding: 1rem 0.8rem 2rem;
+            }
+
+            .top-nav-inner {
+                padding: 0 0.8rem;
+            }
+
+            .qa-card {
+                padding: 0.9rem 0.5rem;
+            }
+
+            .qa-icon {
+                font-size: 1.3rem;
+            }
+
+            .qa-title {
+                font-size: 0.7rem;
+            }
+
+            .qa-desc {
+                font-size: 0.6rem;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- Confetti Canvas -->
+    <canvas id="confetti-canvas"></canvas>
+
+    <!-- ===== TOP NAVBAR ===== -->
+    <nav class="top-nav" id="topNav">
+        <div class="top-nav-inner">
+            <div class="logo-area" onclick="window.location.href='/dashboard'">
+                <div class="logo-icon">A</div>
+                <span class="logo-text">Ad<span>Draw</span></span>
+            </div>
+            <ul class="desktop-nav-links">
+                <li><a href="{% url 'dashboard' %}" class="active">📊 Dashboard</a></li>
+                <li>
+                    <a href="javascript:void(0)" onclick="watchAdAndPlay()">
+                        🎬 Watch Ads
+                    </a>
+                </li>
+                <li><a href="{% url 'pick_number' %}">🎯 Pick Number</a></li>
+                <li><a href="{% url 'wallet' %}">💰 Wallet</a></li>
+                <li><a href="{% url 'referral_dashboard' %}">👥 Referrals</a></li>
+                <li><a href="{% url 'daily_winners' %}">🏆 Winners</a></li>
+                <li><a href="#">📋 History</a></li>
+                <li><a href="javascript:void(0)" onclick="logoutUser()">🚪 Logout</a></li>
+            </ul>
+            <div class="nav-right">
+                <button class="notif-btn" title="Notifications" onclick="showToast('🔔 You have 3 new notifications')">
+                    🔔<span class="notif-dot"></span>
+                </button>
+                <div class="profile-avatar" title="Profile" onclick="showToast('👤 Profile menu')">RK</div>
+                <button class="hamburger" id="hamburgerBtn" aria-label="Menu">
+                    <span></span><span></span><span></span>
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Mobile Sidebar -->
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+    <div class="mobile-sidebar" id="mobileSidebar">
+        <a href="{% url 'dashboard' %}" class="active">📊 Dashboard</a>
+        <a href="javascript:void(0)" onclick="watchAdAndPlay()">🎬 Watch Ads</a>
+        <a href="{% url 'pick_number' %}">🎯 Pick Number</a>
+        <a href="{% url 'wallet' %}">💰 Wallet</a>
+        <a href="{% url 'referral_dashboard' %}">👥 Referrals</a>
+        <a href="{% url 'daily_winners' %}">🏆 Winners</a>
+        <a href="#">📋 Results History</a>
+        <a href="#">🔔 Notifications</a>
+        <a href="#">⚙️ Profile Settings</a>
+        <a href="javascript:void(0)" onclick="logoutUser()">🚪 Logout</a>
+    </div>
+
+    <!-- ===== MAIN CONTAINER ===== -->
+    {% block main %}
+    <div class="main-container">
+
+        <!-- Dashboard Header -->
+        <div class="dashboard-header reveal">
+            <div class="welcome-section">
+                <h1>Welcome back, <span>Rahul</span> 👋</h1>
+                <p>Your daily prediction awaits — today could be your lucky day!</p>
+            </div>
+            <div class="hero-stat-cards">
+                <div class="mini-stat-card prize-card">
+                    <div class="ms-icon">🏅</div>
+                    <div class="ms-label">Today's Prize Pool</div>
+                    <div class="ms-value gold">₹15,000</div>
+                </div>
+                <div class="mini-stat-card streak-card">
+                    <div class="ms-icon">🔥</div>
+                    <div class="ms-label">Current Streak</div>
+                    <div class="ms-value" style="color:#F97316;">12 Days</div>
+                </div>
+                <div class="mini-stat-card">
+                    <div class="ms-icon">💰</div>
+                    <div class="ms-label">Wallet Balance</div>
+                    <div class="ms-value purple">₹125.60</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Info Row: Previous Win, Today's Pick, Entry Status -->
+        <div class="info-row reveal">
+            <div class="info-card">
+                <div class="ic-label">📋 Previous Winning Number</div>
+                <div class="ic-value prev-win">67</div>
+                <div class="ic-sub">Sensex Close • Verified ✓</div>
+            </div>
+            <div class="info-card">
+                <div class="ic-label">🎯 Today's Selection</div>
+                <div class="ic-value today-pick" id="todayPickDisplay">42</div>
+                <div class="ic-sub">Lucky number • Pick again?</div>
+            </div>
+            <div class="info-card">
+                <div class="ic-label">📌 Entry Status</div>
+                <span class="status-badge submitted" style="margin-top:0.4rem;">✅ Submitted</span>
+                <div class="ic-sub" style="margin-top:0.3rem;">Ad completed at 10:32 AM</div>
+            </div>
+        </div>
+
+        <!-- CTA Buttons -->
+        <div class="cta-section reveal">
+            <button class="btn-cta btn-cta-gold" onclick="watchAdAndPlay()">👀 Watch Ad & Play Now</button>
+            <button class="btn-cta btn-cta-purple" onclick="showToast('🎯 Opening number selection grid...')">🎯 Pick
+                Number</button>
+        </div>
+
+        <!-- Quick Actions Grid -->
+        <div class="section-title reveal">⚡ Quick Actions</div>
+        <div class="quick-actions-grid reveal">
+            <div class="qa-card" onclick="watchAdAndPlay()">
+                <span class="qa-icon">🎬</span>
+                <div class="qa-title">Watch Ads</div>
+                <div class="qa-desc">Unlock daily entry</div>
+            </div>
+            <div class="qa-card" onclick="showToast('🎯 Opening number grid...')">
+                <span class="qa-icon">🎯</span>
+                <div class="qa-title">Pick Number</div>
+                <div class="qa-desc">Choose 1–99</div>
+            </div>
+            <div class="qa-card" onclick="showToast('💰 Opening wallet...')">
+                <span class="qa-icon">💰</span>
+                <div class="qa-title">Wallet</div>
+                <div class="qa-desc">₹125.60 balance</div>
+            </div>
+            <div class="qa-card" onclick="showToast('🏦 Opening withdrawal...')">
+                <span class="qa-icon">🏦</span>
+                <div class="qa-title">Withdraw</div>
+                <div class="qa-desc">Min ₹299</div>
+            </div>
+            <div class="qa-card" onclick="showToast('👥 Opening referrals...')">
+                <span class="qa-icon">👥</span>
+                <div class="qa-title">Refer Friends</div>
+                <div class="qa-desc">Earn ₹5 each</div>
+            </div>
+            <div class="qa-card" onclick="showToast('🏆 Opening winners list...')">
+                <span class="qa-icon">🏆</span>
+                <div class="qa-title">Winners</div>
+                <div class="qa-desc">See recent wins</div>
+            </div>
+        </div>
+
+        <!-- Cards Grid: Wallet, Streak, Referral -->
+        <div class="cards-grid reveal">
+            <!-- Wallet Card -->
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">💰 Wallet Overview</span>
+                    <span class="card-badge green">Active</span>
+                </div>
+                <div
+                    style="font-family:var(--font-heading);font-size:1.8rem;font-weight:800;color:var(--primary);letter-spacing:-0.5px;">
+                    ₹125.60</div>
+                <div style="font-size:0.72rem;color:var(--text-muted);">Total Earned: ₹3,840</div>
+                <div class="progress-wrap">
+                    <div class="progress-info-row"><span>Withdrawal Progress</span><span>₹125.60 / ₹299</span></div>
+                    <div class="progress-bar">
+                        <div class="progress-fill purple-fill" style="width:42%;"></div>
+                    </div>
+                </div>
+                <button class="btn-copy" style="margin-top:0.7rem;padding:0.5rem 1rem;font-size:0.72rem;width:100%;"
+                    onclick="showToast('🏦 ₹173.40 more to withdraw')">Withdraw Now →</button>
+            </div>
+
+            <!-- Streak Card -->
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">🔥 Streak Progress</span>
+                    <span class="card-badge gold">12 Days</span>
+                </div>
+                <div style="font-size:3rem;text-align:center;animation:livePulse 2s ease-in-out infinite;">🔥</div>
+                <div style="text-align:center;font-weight:700;font-size:0.9rem;">12-Day Streak Active!</div>
+                <div class="progress-wrap">
+                    <div class="progress-info-row"><span>Next: 14 Days (3 Picks)</span><span>12/14</span></div>
+                    <div class="progress-bar">
+                        <div class="progress-fill streak-fill" style="width:85%;"></div>
+                    </div>
+                </div>
+                <div style="font-size:0.65rem;color:var(--text-muted);text-align:center;margin-top:0.3rem;">2 days until
+                    extra pick unlock 🎁</div>
+            </div>
+
+            <!-- Referral Card -->
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">👥 Referral Earnings</span>
+                    <span class="card-badge purple">Earn ₹5</span>
+                </div>
+                <div class="ref-code-box">
+                    <span class="ref-code">RAHULX42AD</span>
+                    <button class="btn-copy" onclick="copyReferral()">📋 Copy</button>
+                </div>
+                <div style="display:flex;gap:0.5rem;flex-wrap:wrap;font-size:0.7rem;color:var(--text-muted);">
+                    <span>👥 12 Referrals</span>
+                    <span>💵 ₹60 Earned</span>
+                </div>
+                <button class="btn-wa" style="margin-top:0.5rem;width:100%;padding:0.5rem;"
+                    onclick="showToast('📱 Opening WhatsApp share...')">💬 Share on WhatsApp</button>
+            </div>
+        </div>
+
+        <!-- Recent Winners + Live Feed + History -->
+        <div class="cards-grid reveal">
+            <!-- Recent Winners -->
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">🏆 Recent Winners</span>
+                    <a href="#" style="font-size:0.7rem;color:var(--primary);text-decoration:none;font-weight:600;">View
+                        All →</a>
+                </div>
+                <div class="winner-mini-row">
+                    <div class="w-avatar">AK</div>
+                    <div class="w-info">
+                        <div class="w-name">Amit K.</div>
+                        <div class="w-num">Winning #67</div>
+                    </div>
+                    <div class="w-amount">+₹2,100</div>
+                </div>
+                <div class="winner-mini-row">
+                    <div class="w-avatar">PM</div>
+                    <div class="w-info">
+                        <div class="w-name">Priya M.</div>
+                        <div class="w-num">Winning #42</div>
+                    </div>
+                    <div class="w-amount">+₹890</div>
+                </div>
+                <div class="winner-mini-row">
+                    <div class="w-avatar">SD</div>
+                    <div class="w-info">
+                        <div class="w-name">Sneha D.</div>
+                        <div class="w-num">Winning #15</div>
+                    </div>
+                    <div class="w-amount">+₹1,450</div>
+                </div>
+                <div class="live-ticker-wrap">
+                    <span class="live-dot"></span>
+                    <div class="ticker-scroll-wrap">
+                        <div class="ticker-track" id="tickerTrack">
+                            <span>🎉 Rahul S. won ₹1,250</span>
+                            <span>🆕 5 new players joined</span>
+                            <span>🔥 Priya reached 30-day streak</span>
+                            <span>💰 Amit withdrew ₹2,100</span>
+                            <span>🎯 Vikram picked #88</span>
+                            <span>🏆 Sneha claimed VIP badge</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Results History -->
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">📋 Results History</span>
+                    <span class="card-badge green">Verified ✓</span>
+                </div>
+                <div class="result-chip-row">
+                    <span class="result-chip">Mon <span class="rnum">67</span> Sensex</span>
+                    <span class="result-chip">Tue <span class="rnum">42</span> Sensex</span>
+                    <span class="result-chip">Wed <span class="rnum">89</span> Sensex</span>
+                    <span class="result-chip">Thu <span class="rnum">15</span> Sensex</span>
+                    <span class="result-chip">Fri <span class="rnum">33</span> Sensex</span>
+                    <span class="result-chip">Sat <span class="rnum">7</span> IPL</span>
+                    <span class="result-chip">Sun <span class="rnum">91</span> BTC</span>
+                </div>
+                <div style="margin-top:0.8rem;font-size:0.7rem;color:var(--text-muted);">
+                    🔍 All results sourced from public data — <a href="#" style="color:var(--primary);">verify
+                        yourself</a>
+                </div>
+            </div>
+
+            <!-- Achievements -->
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">🏅 Achievements</span>
+                    <span class="card-badge purple">4 Unlocked</span>
+                </div>
+                <div class="achieve-item">
+                    <div class="achieve-icon unlocked">🔥</div>
+                    <div class="achieve-info"><strong>7-Day Streak</strong><br><span
+                            style="color:var(--text-muted);">Unlocked • 2 picks/day</span></div>
+                </div>
+                <div class="achieve-item">
+                    <div class="achieve-icon unlocked">👥</div>
+                    <div class="achieve-info"><strong>10 Referrals</strong><br><span
+                            style="color:var(--text-muted);">Unlocked • ₹50 bonus</span></div>
+                </div>
+                <div class="achieve-item">
+                    <div class="achieve-icon locked">⭐</div>
+                    <div class="achieve-info"><strong>30-Day Streak</strong><br><span
+                            style="color:var(--text-muted);">Locked • 18 days to go</span></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Lucky Numbers + Daily Rewards -->
+        <div class="cards-grid reveal" style="grid-template-columns: 1fr 1fr;">
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">🍀 Lucky Number Suggestions</span>
+                    <span class="card-badge gold">AI Picks</span>
+                </div>
+                <p style="font-size:0.7rem;color:var(--text-muted);margin-bottom:0.5rem;">Based on recent patterns &
+                    your history</p>
+                <div class="lucky-num-row">
+                    <div class="lucky-num-chip" onclick="selectLucky(7)">7</div>
+                    <div class="lucky-num-chip" onclick="selectLucky(23)">23</div>
+                    <div class="lucky-num-chip" onclick="selectLucky(42)">42</div>
+                    <div class="lucky-num-chip" onclick="selectLucky(56)">56</div>
+                    <div class="lucky-num-chip" onclick="selectLucky(88)">88</div>
+                    <div class="lucky-num-chip" onclick="selectLucky(91)">91</div>
+                </div>
+            </div>
+            <div class="dash-card">
+                <div class="dash-card-header">
+                    <span class="dash-card-title">🎁 Daily Rewards</span>
+                    <span class="card-badge green">Claim Now</span>
+                </div>
+                <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
+                    <div
+                        style="text-align:center;padding:0.5rem;background:#F8FAFC;border-radius:12px;flex:1;min-width:50px;">
+                        <div style="font-size:1.3rem;">🎟️</div>
+                        <div style="font-size:0.6rem;font-weight:600;">Bonus Pick</div>
+                    </div>
+                    <div
+                        style="text-align:center;padding:0.5rem;background:#FEF3C7;border-radius:12px;flex:1;min-width:50px;">
+                        <div style="font-size:1.3rem;">🪙</div>
+                        <div style="font-size:0.6rem;font-weight:600;">₹2 Bonus</div>
+                    </div>
+                    <div
+                        style="text-align:center;padding:0.5rem;background:#DCFCE7;border-radius:12px;flex:1;min-width:50px;">
+                        <div style="font-size:1.3rem;">⭐</div>
+                        <div style="font-size:0.6rem;font-weight:600;">Streak Shield</div>
+                    </div>
+                </div>
+                <button class="btn-copy" style="margin-top:0.6rem;width:100%;padding:0.5rem;font-size:0.7rem;"
+                    onclick="showToast('🎁 Daily reward claimed!')">Claim Daily Reward 🎁</button>
+            </div>
+        </div>
+
+        <!-- Premium Banner -->
+        <div class="premium-banner reveal">
+            <div>
+                <span class="premium-badge">👑 PREMIUM</span>
+                <h3>Unlock the Full AdDraw Experience</h3>
+                <p>3 picks/day • ₹99 min withdrawal • Ad-free browsing • VIP badge • Faster payouts</p>
+            </div>
+            <button class="btn-upgrade" onclick="showToast('👑 Opening Premium subscription...')">Upgrade Now —
+                ₹99/mo</button>
+        </div>
+
+        <!-- Footer -->
+        <footer class="dash-footer reveal">
+            <div>
+                <strong style="color:var(--text-dark);">🎯 AdDraw</strong>
+                <span style="margin-left:0.5rem;">India's first free daily prediction platform.</span>
+            </div>
+            <div class="footer-links-row">
+                <a href="#">Terms</a>
+                <a href="#">Privacy</a>
+                <a href="#">Support</a>
+                <a href="#">FAQ</a>
+                <a href="#">Responsible Gaming</a>
+            </div>
+            <span>© 2026 AdDraw. Made with ❤️ for India.</span>
+        </footer>
+    </div>
+    {% endblock %}
+
+    <!-- ===== BOTTOM MOBILE NAV ===== -->
+    <nav class="bottom-nav" id="bottomNav">
+        <div class="bottom-nav-inner">
+            <button class="bn-item active"><span class="bn-icon">📊</span> Home</button>
+            <button class="bn-item"><span class="bn-icon">🎬</span> Ads</button>
+            <button class="bn-item cta-center" onclick="watchAdAndPlay()"><span class="bn-icon">🎯</span> Play</button>
+            <button class="bn-item"><span class="bn-icon">💰</span> Wallet</button>
+            <button class="bn-item"><span class="bn-icon">👤</span> Profile</button>
+        </div>
+    </nav>
+
+    <script>
+        // === MOBILE SIDEBAR ===
+        const hamburgerBtn = document.getElementById('hamburgerBtn');
+        const mobileSidebar = document.getElementById('mobileSidebar');
+        const sidebarOverlay = document.getElementById('sidebarOverlay');
+
+        function openSidebar() {
+            mobileSidebar.classList.add('open');
+            sidebarOverlay.classList.add('show');
+            hamburgerBtn.classList.add('active');
+            document.body.style.overflow = 'hidden';
+        }
+
+        function closeSidebar() {
+            mobileSidebar.classList.remove('open');
+            sidebarOverlay.classList.remove('show');
+            hamburgerBtn.classList.remove('active');
+            document.body.style.overflow = '';
+        }
+        hamburgerBtn.addEventListener('click', () => {
+            mobileSidebar.classList.contains('open') ? closeSidebar() : openSidebar();
+        });
+        sidebarOverlay.addEventListener('click', closeSidebar);
+        mobileSidebar.querySelectorAll('a').forEach(link => link.addEventListener('click', closeSidebar));
+
+        // === TICKER DUPLICATE ===
+        (function () {
+            const track = document.getElementById('tickerTrack');
+            if (track) track.innerHTML += track.innerHTML;
+        })();
+
+        // === SCROLL REVEAL ===
+        const revealEls = document.querySelectorAll('.reveal');
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add('visible');
+                    observer.unobserve(entry.target);
+                }
+            });
+        }, { threshold: 0.08, rootMargin: '0px 0px -30px 0px' });
+        revealEls.forEach(el => observer.observe(el));
+        setTimeout(() => {
+            revealEls.forEach(el => {
+                if (el.getBoundingClientRect().top < window.innerHeight) el.classList.add('visible');
+            });
+        }, 120);
+
+        // === TOAST ===
+        function showToast(msg) {
+            const existing = document.querySelector('.toast');
+            if (existing) existing.remove();
+            const toast = document.createElement('div');
+            toast.className = 'toast';
+            toast.textContent = msg;
+            document.body.appendChild(toast);
+            setTimeout(() => toast.remove(), 3000);
+        }
+
+        // === COPY REFERRAL ===
+        function copyReferral() {
+            navigator.clipboard.writeText('RAHULX42AD').then(() => {
+                showToast('📋 Referral code copied!');
+            }).catch(() => showToast('📋 Code: RAHULX42AD'));
+        }
+
+        // === LUCKY NUMBER SELECT ===
+        function selectLucky(num) {
+            document.getElementById('todayPickDisplay').textContent = num;
+            showToast(`🍀 Lucky number ${num} selected! Go pick it now.`);
+        }
+
+        // === CONFETTI ===
+        const confettiCanvas = document.getElementById('confetti-canvas');
+        const ctx = confettiCanvas.getContext('2d');
+        confettiCanvas.width = window.innerWidth;
+        confettiCanvas.height = window.innerHeight;
+        let confettiParticles = [];
+        let confettiActive = false;
+        let confettiRAF;
+
+        function createConfettiParticle() {
+            return {
+                x: Math.random() * confettiCanvas.width,
+                y: Math.random() * confettiCanvas.height * -1 - 30,
+                w: Math.random() * 10 + 5,
+                h: Math.random() * 6 + 3,
+                color: ['#6C63FF', '#8B5CF6', '#FBBF24', '#F59E0B', '#22C55E', '#EF4444', '#3B82F6',
+                    '#fff'][Math.floor(Math.random() * 8)],
+                vx: (Math.random() - 0.5) * 5,
+                vy: Math.random() * 3 + 2,
+                rotation: Math.random() * 360,
+                rotationSpeed: (Math.random() - 0.5) * 10,
+                opacity: 1,
+            };
+        }
+
+        function animateConfetti() {
+            if (!confettiActive && confettiParticles.length === 0) {
+                confettiRAF = null;
+                ctx.clearRect(0, 0, confettiCanvas.width, confettiCanvas.height); return;
+            }
+            ctx.clearRect(0, 0, confettiCanvas.width, confettiCanvas.height);
+            confettiParticles = confettiParticles.filter(p => p.opacity > 0 && p.y < confettiCanvas.height + 60);
+            confettiParticles.forEach(p => {
+                p.x += p.vx;
+                p.y += p.vy;
+                p.rotation += p.rotationSpeed;
+                p.opacity -= 0.006;
+                p.vy += 0.03;
+                ctx.save();
+                ctx.translate(p.x, p.y);
+                ctx.rotate((p.rotation * Math.PI) / 180);
+                ctx.globalAlpha = Math.max(0, p.opacity);
+                ctx.fillStyle = p.color;
+                ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+                ctx.restore();
+            });
+            if (confettiParticles.length === 0) confettiActive = false;
+            confettiRAF = requestAnimationFrame(animateConfetti);
+        }
+
+        function triggerConfetti() {
+            for (let i = 0; i < 130; i++) confettiParticles.push(createConfettiParticle());
+            confettiActive = true;
+            if (!confettiRAF) animateConfetti();
+            showToast('🎉 Entry submitted! Good luck today!');
+            setTimeout(() => { confettiActive = false; }, 3500);
+        }
+        window.addEventListener('resize', () => {
+            confettiCanvas.width = window.innerWidth;
+            confettiCanvas.height = window.innerHeight;
+        });
+
+        // === BOTTOM NAV ===
+        document.querySelectorAll('.bn-item').forEach(item => {
+            item.addEventListener('click', function () {
+                document.querySelectorAll('.bn-item').forEach(i => i.classList.remove('active'));
+                this.classList.add('active');
+                const label = this.textContent.trim();
+                if (label === 'Play') triggerConfetti();
+                else if (label !== 'Home') showToast(`📱 Navigated to ${label}`);
+            });
+        });
+
+        // === WATCH AD FUNCTION ===
+        function watchAdAndPlay() {
+            if (typeof posthog !== 'undefined') {
+                posthog.capture('watch_ad_clicked');
+            }
+
+            const adWindow = window.open(
+                "https://www.effectivecpmnetwork.com/mbr662pg?key=da5ea0b2f2e8ff55604984e449467343",
+                "_blank",
+                "width=900,height=700"
+            );
+
+            // Check if popup was blocked
+            if (!adWindow || adWindow.closed || typeof adWindow.closed === 'undefined') {
+                showToast('⚠️ Popup blocked! Please enable popups.');
+                return;
+            }
+
+            showAdWaitModal();
+        }
+
+        function showAdWaitModal() {
+            const modal = document.createElement('div');
+            modal.id = 'adWaitModal';
+            modal.style.cssText = `
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: rgba(0,0,0,0.7);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 9000;
+        padding: 1rem;
+    `;
+
+            let seconds = 30;
+
+            modal.innerHTML = `
+        <div style="background:white;border-radius:16px;padding:2rem;max-width:420px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.2);">
+            <div style="font-size:2.5rem;margin-bottom:1rem;">⏳</div>
+            <h2 style="margin-bottom:0.5rem;font-size:1.3rem;font-weight:700;color:#1E293B;">Watching Advertisement</h2>
+            <p style="color:#64748B;margin-bottom:1.5rem;font-size:0.9rem;">Please watch the ad in the new window. You can close this after the timer ends.</p>
+            
+            <div id="adCountdown" style="font-size:3rem;font-weight:800;background:linear-gradient(135deg, #6C63FF, #8B5CF6);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:1.5rem;">${seconds}</div>
+            
+            <div style="background:#F8FAFC;border-radius:8px;padding:1rem;margin-bottom:1.5rem;border-left:4px solid #6C63FF;">
+                <p style="font-size:0.75rem;color:#64748B;line-height:1.5;">✅ New ad window opened<br>⏱️ Timer started automatically<br>💰 You'll get your entry after completion</p>
+            </div>
+            
+            <button onclick="completeAdWait()" style="width:100%;padding:0.9rem;background:linear-gradient(135deg, #FBBF24, #F59E0B);border:none;border-radius:50px;font-weight:700;color:#1E293B;cursor:pointer;font-size:0.95rem;transition:all 0.3s;box-shadow:0 6px 20px rgba(251,191,36,0.3);">
+                ✅ Mark Ad as Watched
+            </button>
+            
+            <button onclick="closeAdModal()" style="width:100%;margin-top:0.6rem;padding:0.8rem;background:none;border:1px solid #E2E8F0;border-radius:50px;font-weight:600;color:#64748B;cursor:pointer;font-size:0.9rem;transition:all 0.3s;">
+                Close Window
+            </button>
+        </div>
+    `;
+
+            document.body.appendChild(modal);
+
+            const countdownEl = document.getElementById('adCountdown');
+            const countdown = setInterval(() => {
+                seconds--;
+                countdownEl.textContent = `${seconds}`;
+
+                if (seconds <= 0) {
+                    clearInterval(countdown);
+                    // Auto complete after 30 seconds
+                    setTimeout(() => {
+                        if (document.getElementById('adWaitModal')) {
+                            completeAdWait();
+                        }
+                    }, 500);
+                }
+            }, 1000);
+
+            window.adWaitModalInterval = countdown;
+        }
+
+        function completeAdWait() {
+            const modal = document.getElementById('adWaitModal');
+            if (modal) {
+                if (window.adWaitModalInterval) clearInterval(window.adWaitModalInterval);
+                modal.remove();
+            }
+
+            if (typeof posthog !== 'undefined') {
+                posthog.capture('watch_ad_completed');
+            }
+
+            showToast('✅ Ad Completed! Claim your entry!');
+            triggerConfetti();
+        }
+
+        function closeAdModal() {
+            const modal = document.getElementById('adWaitModal');
+            if (modal) {
+                if (window.adWaitModalInterval) clearInterval(window.adWaitModalInterval);
+                modal.remove();
+            }
+            showToast('👋 Ad window closed');
+        }
+
+        async function logoutUser() {
+
+            const confirmed = confirm("Are you sure you want to logout?");
+
+            if (!confirmed) return;
+
+            try {
+
+                const accessToken = localStorage.getItem('accessToken');
+
+                const response = await fetch('/api/auth/logout/', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${accessToken}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+
+                const data = await response.json();
+
+                // Remove stored tokens
+                localStorage.removeItem('accessToken');
+                localStorage.removeItem('refreshToken');
+
+                // Redirect to home page
+                window.location.href = '/';
+
+            } catch (error) {
+
+                console.error(error);
+
+                // Clear tokens anyway
+                localStorage.removeItem('accessToken');
+                localStorage.removeItem('refreshToken');
+
+                window.location.href = '/';
+            }
+        }
+
+        console.log('✨ AdDraw Dashboard Loaded — Light Premium Theme');
+        console.log('💰 Wallet: ₹125.60 | 🔥 Streak: 12 Days | 🎯 Today: #42');
+        console.log('🏆 India\'s First Free Daily Number Prediction Platform');
+    </script>
+</body>
+
+</html>

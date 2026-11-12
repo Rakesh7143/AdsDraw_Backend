@@ -1,0 +1,1437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="AdDraw - India's First Free Daily Number Prediction Platform. Watch 30 seconds, Pick a number, Win real money. No deposit required.">
+    <meta name="keywords" content="free predictions, daily lottery, earn money, India, UPI payout, ad-funded rewards">
+    <meta property="og:title" content="AdDraw - Win Real Money Daily">
+    <meta property="og:description" content="Watch ads, pick numbers, win real money - completely free">
+    <meta property="og:image" content="https://via.placeholder.com/1200x630">
+    <meta name="theme-color" content="#6366f1">
+    
+    <title>{% block title %} AdDraw - Watch. Pick. Win. Real Money Daily 🎯 {% endblock %}</title>
+    
+
+
+    <style>
+        /* ==================== CSS VARIABLES & RESET ==================== */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary: #6366f1;
+            --primary-dark: #4f46e5;
+            --primary-light: #818cf8;
+            --secondary: #ec4899;
+            --secondary-dark: #be185d;
+            --accent: #f59e0b;
+            --light-bg: #f8fafc;
+            --white: #ffffff;
+            --text-dark: #1e293b;
+            --text-gray: #64748b;
+            --text-light: #94a3b8;
+            --border: #e2e8f0;
+            --success: #10b981;
+            --danger: #ef4444;
+            --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.08);
+            --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.12);
+            --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.15);
+            --transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+            --transition-smooth: all 0.4s ease;
+        }
+
+        html {
+            scroll-behavior: smooth;
+            font-size: clamp(14px, 2vw, 16px);
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
+            background: linear-gradient(135deg, #f8fafc 0%, #e0f2fe 50%, #f0e7ff 100%);
+            background-attachment: fixed;
+            color: var(--text-dark);
+            line-height: 1.6;
+            overflow-x: hidden;
+        }
+
+        /* Animated gradient background */
+        body::before {
+            content: '';
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(-45deg, #ee7752, #e73c7e, #23a6d5, #23d5ab);
+            background-size: 400% 400%;
+            animation: gradientAnimation 15s ease infinite;
+            opacity: 0.03;
+            pointer-events: none;
+            z-index: -1;
+        }
+
+        /* ==================== ANIMATIONS ==================== */
+        @keyframes gradientAnimation {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+
+        @keyframes slideDown {
+            from { opacity: 0; transform: translateY(-100px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(60px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        @keyframes textPop {
+            0% { opacity: 0; transform: scale(0.8); }
+            100% { opacity: 1; transform: scale(1); }
+        }
+
+        @keyframes popIn {
+            0% { opacity: 0; transform: scale(0.8) translateY(20px); }
+            100% { opacity: 1; transform: scale(1) translateY(0); }
+        }
+
+        @keyframes bounceEmo {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            50% { transform: translateY(-12px) rotate(12deg); }
+        }
+
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0px) rotate(0deg); }
+            50% { transform: translateY(30px) rotate(5deg); }
+        }
+
+        @keyframes scaleInIcon {
+            from { opacity: 0; transform: scale(0) rotate(-45deg); }
+            to { opacity: 1; transform: scale(1) rotate(0deg); }
+        }
+
+        @keyframes popUp {
+            0% { opacity: 0; transform: scale(0) rotate(-180deg); }
+            100% { opacity: 1; transform: scale(1) rotate(0deg); }
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        @keyframes slideInRight {
+            from { opacity: 0; transform: translateX(300px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        @keyframes slideInLeft {
+            from { opacity: 0; transform: translateX(-300px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        /* ==================== NAVBAR ==================== */
+        nav {
+            position: fixed;
+            top: 0;
+            width: 100%;
+            z-index: 1000;
+            background: rgba(255, 255, 255, 0.7);
+            backdrop-filter: blur(20px);
+            border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+            padding: 1rem 1.5rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.05);
+            animation: slideDown 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transition: all 0.3s ease;
+        }
+
+        nav.scrolled {
+            background: rgba(255, 255, 255, 0.95);
+            box-shadow: 0 8px 40px rgba(0, 0, 0, 0.1);
+            padding: 0.75rem 1.5rem;
+        }
+
+        .logo {
+            font-size: clamp(1.3rem, 3vw, 1.8rem);
+            font-weight: 800;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            cursor: pointer;
+            transition: var(--transition);
+            text-decoration: none;
+        }
+
+        .logo:hover {
+            transform: scale(1.08) rotate(2deg);
+        }
+
+        .logo-emoji {
+            font-size: clamp(1.5rem, 4vw, 2.2rem);
+            animation: bounceEmo 2s cubic-bezier(0.68, -0.55, 0.265, 1.55) infinite;
+            display: inline-block;
+        }
+
+        .nav-links {
+            display: flex;
+            list-style: none;
+            gap: clamp(1.5rem, 3vw, 2.5rem);
+            align-items: center;
+        }
+
+        .nav-links a {
+            color: var(--text-gray);
+            text-decoration: none;
+            font-weight: 600;
+            position: relative;
+            transition: color 0.3s ease;
+            font-size: 0.9rem;
+        }
+
+        .nav-links a::after {
+            content: '';
+            position: absolute;
+            bottom: -8px;
+            left: 0;
+            width: 0;
+            height: 3px;
+            background: linear-gradient(90deg, var(--primary), var(--secondary));
+            transition: width 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+            border-radius: 10px;
+        }
+
+        .nav-links a:hover {
+            color: var(--primary);
+        }
+
+        .nav-links a:hover::after {
+            width: 100%;
+        }
+
+        .nav-cta {
+            display: flex;
+            gap: 0.8rem;
+            align-items: center;
+        }
+
+        .hamburger {
+            display: none;
+            flex-direction: column;
+            cursor: pointer;
+            gap: 5px;
+        }
+
+        .hamburger span {
+            width: 25px;
+            height: 2.5px;
+            background: var(--text-dark);
+            border-radius: 3px;
+            transition: var(--transition);
+        }
+
+        .hamburger.active span:nth-child(1) {
+            transform: rotate(45deg) translate(10px, 10px);
+        }
+
+        .hamburger.active span:nth-child(2) {
+            opacity: 0;
+        }
+
+        .hamburger.active span:nth-child(3) {
+            transform: rotate(-45deg) translate(10px, -10px);
+        }
+
+        /* ==================== BUTTONS ==================== */
+        .btn {
+            padding: clamp(0.6rem, 2vw, 1rem) clamp(1.2rem, 3vw, 2rem);
+            border: none;
+            border-radius: 50px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: var(--transition);
+            font-size: clamp(0.8rem, 2vw, 1rem);
+            position: relative;
+            overflow: hidden;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.5rem;
+            box-shadow: var(--shadow-sm);
+            text-decoration: none;
+            border: none;
+            font-family: inherit;
+        }
+
+        .btn:active {
+            transform: scale(0.98);
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--primary), #4f46e5);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 15px 40px rgba(99, 102, 241, 0.3);
+        }
+
+        .btn-secondary {
+            background: white;
+            color: var(--primary);
+            border: 2px solid var(--primary);
+        }
+
+        .btn-secondary:hover {
+            background: var(--primary);
+            color: white;
+            transform: translateY(-4px);
+            box-shadow: 0 15px 40px rgba(99, 102, 241, 0.3);
+        }
+
+        .btn-sm {
+            padding: 0.5rem 1.2rem;
+            font-size: 0.8rem;
+        }
+
+        /* ==================== HERO SECTION ==================== */
+        .hero {
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: clamp(5rem, 10vw, 8rem) clamp(1rem, 5vw, 2rem) clamp(2rem, 5vw, 4rem);
+            text-align: center;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .hero-content {
+            max-width: 800px;
+            animation: fadeInUp 1s cubic-bezier(0.34, 1.56, 0.64, 1) 0.2s both;
+            z-index: 10;
+            position: relative;
+        }
+
+        .hero h1 {
+            font-size: clamp(2rem, 6vw, 4.5rem);
+            font-weight: 900;
+            margin-bottom: 1.5rem;
+            line-height: 1.1;
+            letter-spacing: -1px;
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 50%, var(--accent) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            animation: textPop 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);
+            word-spacing: -0.05em;
+        }
+
+        .hero p {
+            font-size: clamp(1rem, 2vw, 1.3rem);
+            color: var(--text-gray);
+            margin-bottom: 2rem;
+            font-weight: 400;
+            animation: fadeInUp 1s cubic-bezier(0.34, 1.56, 0.64, 1) 0.4s both;
+            line-height: 1.8;
+        }
+
+        .hero-cta {
+            display: flex;
+            gap: 1rem;
+            justify-content: center;
+            flex-wrap: wrap;
+            margin-bottom: 2rem;
+            animation: fadeInUp 1s cubic-bezier(0.34, 1.56, 0.64, 1) 0.6s both;
+        }
+
+        .hero-cta .btn {
+            animation: popIn 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+
+        .hero-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.8rem;
+            background: rgba(255, 255, 255, 0.8);
+            border: 2px solid var(--border);
+            padding: clamp(0.75rem, 2vw, 1rem) clamp(1.2rem, 3vw, 2rem);
+            border-radius: 50px;
+            font-size: clamp(0.8rem, 1.5vw, 0.95rem);
+            font-weight: 600;
+            color: var(--text-dark);
+            backdrop-filter: blur(10px);
+            animation: fadeInUp 1s cubic-bezier(0.34, 1.56, 0.64, 1) 0.8s both;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .badge-icon {
+            width: clamp(28px, 3vw, 32px);
+            height: clamp(28px, 3vw, 32px);
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: 800;
+            font-size: 0.8rem;
+            animation: spin 3s linear infinite;
+            flex-shrink: 0;
+        }
+
+        /* Floating shapes */
+        .float-shape {
+            position: absolute;
+            opacity: 0.1;
+            z-index: 1;
+        }
+
+        .shape-1 {
+            top: 5%;
+            right: 2%;
+            width: clamp(200px, 30vw, 350px);
+            height: clamp(200px, 30vw, 350px);
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            border-radius: 50%;
+            animation: float 6s ease-in-out infinite;
+        }
+
+        .shape-2 {
+            top: 50%;
+            left: 2%;
+            width: clamp(150px, 20vw, 250px);
+            height: clamp(150px, 20vw, 250px);
+            background: linear-gradient(135deg, var(--secondary), var(--accent));
+            border-radius: 50%;
+            animation: float 8s ease-in-out infinite reverse;
+        }
+
+        .shape-3 {
+            bottom: 10%;
+            right: 10%;
+            width: clamp(180px, 25vw, 280px);
+            height: clamp(180px, 25vw, 280px);
+            background: linear-gradient(135deg, var(--accent), var(--primary));
+            border-radius: 50%;
+            animation: float 7s ease-in-out infinite;
+        }
+
+        /* ==================== SECTIONS ==================== */
+        .section {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: clamp(3rem, 8vw, 8rem) clamp(1rem, 5vw, 2rem);
+            position: relative;
+        }
+
+        .section-title {
+            text-align: center;
+            margin-bottom: clamp(2rem, 5vw, 5rem);
+            animation: fadeInUp 1s ease-out;
+        }
+
+        .section-title h2 {
+            font-size: clamp(1.8rem, 5vw, 3rem);
+            margin-bottom: 1rem;
+            color: var(--text-dark);
+            font-weight: 900;
+            letter-spacing: -0.5px;
+        }
+
+        .section-title p {
+            color: var(--text-gray);
+            font-size: clamp(0.95rem, 2vw, 1.2rem);
+            font-weight: 400;
+        }
+
+        /* ==================== FEATURES ==================== */
+        .features {
+            background: linear-gradient(180deg, rgba(99, 102, 241, 0.03) 0%, transparent 100%);
+            z-index: 2;
+            position: relative;
+        }
+
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(clamp(250px, 30vw, 320px), 1fr));
+            gap: clamp(1.5rem, 3vw, 2.5rem);
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .feature-card {
+            background: white;
+            border: 2px solid var(--border);
+            padding: clamp(1.5rem, 3vw, 2.5rem);
+            border-radius: 20px;
+            transition: var(--transition);
+            cursor: pointer;
+            position: relative;
+            overflow: hidden;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .feature-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: linear-gradient(90deg, var(--primary), var(--secondary));
+            transform: scaleX(0);
+            transform-origin: left;
+            transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+
+        .feature-card:hover::before {
+            transform: scaleX(1);
+        }
+
+        .feature-card:hover {
+            transform: translateY(-15px);
+            border-color: var(--primary);
+            box-shadow: 0 20px 50px rgba(99, 102, 241, 0.15);
+        }
+
+        .feature-icon {
+            font-size: clamp(2.5rem, 5vw, 3.5rem);
+            margin-bottom: 1rem;
+            animation: scaleInIcon 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+            display: block;
+        }
+
+        .feature-card h3 {
+            font-size: clamp(1.1rem, 2vw, 1.4rem);
+            margin-bottom: 0.8rem;
+            color: var(--text-dark);
+            font-weight: 700;
+        }
+
+        .feature-card p {
+            color: var(--text-gray);
+            font-size: clamp(0.85rem, 1.5vw, 0.95rem);
+            line-height: 1.7;
+        }
+
+        /* ==================== HOW IT WORKS ==================== */
+        .how-it-works {
+            background: linear-gradient(135deg, rgba(99, 102, 241, 0.05) 0%, rgba(236, 72, 153, 0.05) 100%);
+            z-index: 2;
+            position: relative;
+        }
+
+        .steps-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(clamp(220px, 25vw, 260px), 1fr));
+            gap: clamp(1.5rem, 3vw, 2rem);
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .step-card {
+            background: white;
+            border: 2px solid var(--border);
+            padding: clamp(1.5rem, 3vw, 2.5rem);
+            border-radius: 20px;
+            text-align: center;
+            transition: var(--transition);
+            position: relative;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .step-card:hover {
+            border-color: var(--primary);
+            transform: translateY(-15px) rotate(2deg);
+            box-shadow: 0 20px 50px rgba(99, 102, 241, 0.15);
+        }
+
+        .step-number {
+            width: clamp(50px, 8vw, 70px);
+            height: clamp(50px, 8vw, 70px);
+            background: linear-gradient(135deg, var(--primary), #4f46e5);
+            color: white;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: clamp(1.5rem, 3vw, 2rem);
+            font-weight: 800;
+            margin: 0 auto 1.5rem;
+            box-shadow: 0 10px 30px rgba(99, 102, 241, 0.3);
+            animation: popUp 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+
+        .step-card h3 {
+            font-size: clamp(1rem, 2vw, 1.3rem);
+            margin-bottom: 0.8rem;
+            color: var(--text-dark);
+            font-weight: 700;
+        }
+
+        .step-card p {
+            color: var(--text-gray);
+            font-size: clamp(0.85rem, 1.5vw, 0.95rem);
+            line-height: 1.7;
+        }
+
+        /* ==================== TESTIMONIALS ==================== */
+        .testimonials {
+            background: transparent;
+            z-index: 2;
+            position: relative;
+        }
+
+        .testimonial-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(clamp(280px, 30vw, 320px), 1fr));
+            gap: clamp(1.5rem, 3vw, 2rem);
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .testimonial-card {
+            background: white;
+            border: 2px solid var(--border);
+            padding: clamp(1.5rem, 3vw, 2.5rem);
+            border-radius: 20px;
+            transition: var(--transition);
+            box-shadow: var(--shadow-sm);
+        }
+
+        .testimonial-card:hover {
+            transform: translateY(-12px);
+            border-color: var(--secondary);
+            box-shadow: 0 20px 50px rgba(236, 72, 153, 0.15);
+        }
+
+        .stars {
+            color: #fbbf24;
+            font-size: clamp(1rem, 2vw, 1.2rem);
+            margin-bottom: 1rem;
+            letter-spacing: 2px;
+        }
+
+        .testimonial-text {
+            color: var(--text-gray);
+            margin-bottom: 1.5rem;
+            font-style: italic;
+            font-size: clamp(0.85rem, 1.5vw, 0.95rem);
+            line-height: 1.8;
+        }
+
+        .testimonial-author {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+        }
+
+        .avatar {
+            width: clamp(40px, 6vw, 50px);
+            height: clamp(40px, 6vw, 50px);
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: 800;
+            font-size: clamp(0.9rem, 1.5vw, 1.1rem);
+            box-shadow: 0 5px 15px rgba(99, 102, 241, 0.3);
+            flex-shrink: 0;
+        }
+
+        .author-info h4 {
+            color: var(--text-dark);
+            margin-bottom: 0.2rem;
+            font-size: clamp(0.85rem, 1.5vw, 0.95rem);
+            font-weight: 700;
+        }
+
+        .author-info p {
+            color: var(--text-light);
+            font-size: clamp(0.75rem, 1.2vw, 0.85rem);
+        }
+
+        /* ==================== CTA SECTION ==================== */
+        .final-cta {
+            padding: clamp(3rem, 8vw, 8rem) clamp(1rem, 5vw, 2rem);
+            text-align: center;
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            color: white;
+            position: relative;
+            overflow: hidden;
+            z-index: 2;
+            border-radius: 30px;
+            margin: clamp(2rem, 5vw, 4rem) clamp(1rem, 3vw, 2rem);
+        }
+
+        .final-cta::before {
+            content: '';
+            position: absolute;
+            top: -50%;
+            right: -10%;
+            width: clamp(300px, 50vw, 500px);
+            height: clamp(300px, 50vw, 500px);
+            background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 0%, transparent 70%);
+            border-radius: 50%;
+            animation: float 8s ease-in-out infinite;
+        }
+
+        .final-cta::after {
+            content: '';
+            position: absolute;
+            bottom: -30%;
+            left: -10%;
+            width: clamp(250px, 40vw, 400px);
+            height: clamp(250px, 40vw, 400px);
+            background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 0%, transparent 70%);
+            border-radius: 50%;
+            animation: float 6s ease-in-out infinite reverse;
+        }
+
+        .final-cta-content {
+            max-width: 700px;
+            margin: 0 auto;
+            position: relative;
+            z-index: 10;
+        }
+
+        .final-cta h2 {
+            font-size: clamp(1.8rem, 5vw, 3rem);
+            margin-bottom: 1rem;
+            font-weight: 900;
+        }
+
+        .final-cta p {
+            font-size: clamp(1rem, 2vw, 1.2rem);
+            margin-bottom: 2rem;
+            font-weight: 400;
+            opacity: 0.95;
+        }
+
+        .final-cta .btn {
+            background: white;
+            color: var(--primary);
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+            margin: 0 0.5rem;
+        }
+
+        .final-cta .btn:hover {
+            transform: translateY(-5px);
+            background: rgba(255, 255, 255, 0.95);
+        }
+
+        /* ==================== FAQ ==================== */
+        .faq {
+            background: linear-gradient(135deg, rgba(99, 102, 241, 0.05) 0%, rgba(236, 72, 153, 0.05) 100%);
+            z-index: 2;
+            position: relative;
+        }
+
+        .faq-container {
+            max-width: 800px;
+            margin: 0 auto;
+        }
+
+        .faq-item {
+            background: white;
+            border: 2px solid var(--border);
+            border-radius: 15px;
+            margin-bottom: 1rem;
+            overflow: hidden;
+            box-shadow: var(--shadow-sm);
+            transition: var(--transition);
+        }
+
+        .faq-item:hover {
+            border-color: var(--primary);
+            box-shadow: 0 10px 40px rgba(99, 102, 241, 0.1);
+        }
+
+        .faq-question {
+            padding: clamp(1.2rem, 3vw, 1.8rem);
+            cursor: pointer;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-weight: 700;
+            color: var(--text-dark);
+            font-size: clamp(0.9rem, 1.5vw, 1rem);
+            user-select: none;
+            transition: all 0.3s ease;
+        }
+
+        .faq-question:hover {
+            color: var(--primary);
+        }
+
+        .faq-toggle {
+            width: 28px;
+            height: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--primary);
+            font-size: 1.5rem;
+            transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+            font-weight: 700;
+            flex-shrink: 0;
+        }
+
+        .faq-item.active .faq-toggle {
+            transform: rotate(180deg);
+        }
+
+        .faq-answer {
+            max-height: 0;
+            overflow: hidden;
+            transition: max-height 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), padding 0.4s ease;
+            color: var(--text-gray);
+            background: rgba(99, 102, 241, 0.02);
+            font-size: clamp(0.85rem, 1.5vw, 0.95rem);
+            line-height: 1.7;
+        }
+
+        .faq-item.active .faq-answer {
+            max-height: 500px;
+            padding: clamp(1rem, 2vw, 1.8rem);
+        }
+
+        /* ==================== FOOTER ==================== */
+        footer {
+            background: var(--text-dark);
+            color: white;
+            padding: clamp(2rem, 5vw, 4rem) clamp(1rem, 5vw, 2rem);
+            position: relative;
+            z-index: 2;
+        }
+
+        .footer-content {
+            max-width: 1200px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(clamp(200px, 30vw, 280px), 1fr));
+            gap: clamp(2rem, 4vw, 3rem);
+            margin-bottom: 2rem;
+        }
+
+        .footer-col h4 {
+            margin-bottom: 1.2rem;
+            font-size: clamp(1rem, 2vw, 1.1rem);
+            font-weight: 700;
+        }
+
+        .footer-col ul {
+            list-style: none;
+        }
+
+        .footer-col ul li {
+            margin-bottom: 0.8rem;
+        }
+
+        .footer-col a {
+            color: rgba(255, 255, 255, 0.7);
+            text-decoration: none;
+            transition: color 0.3s ease;
+            font-weight: 400;
+            font-size: clamp(0.8rem, 1.5vw, 0.9rem);
+        }
+
+        .footer-col a:hover {
+            color: var(--primary);
+        }
+
+        .footer-col p {
+            color: rgba(255, 255, 255, 0.7);
+            font-size: clamp(0.8rem, 1.5vw, 0.9rem);
+            line-height: 1.6;
+        }
+
+        .social-links {
+            display: flex;
+            gap: 0.8rem;
+            margin-bottom: 1rem;
+            flex-wrap: wrap;
+        }
+
+        .social-links a {
+            width: 40px;
+            height: 40px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            transition: var(--transition);
+            font-weight: 700;
+            font-size: 0.9rem;
+        }
+
+        .social-links a:hover {
+            background: var(--primary);
+            border-color: var(--primary);
+            transform: translateY(-5px);
+        }
+
+        .footer-bottom {
+            text-align: center;
+            padding-top: 1.5rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            color: rgba(255, 255, 255, 0.6);
+            font-size: clamp(0.75rem, 1.2vw, 0.85rem);
+        }
+
+        .footer-bottom p {
+            margin: 0.5rem 0;
+        }
+
+        /* ==================== RESPONSIVE ==================== */
+        @media (max-width: 1024px) {
+            .features-grid,
+            .steps-container,
+            .testimonial-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+
+        @media (max-width: 768px) {
+            nav {
+                padding: 0.75rem 1rem;
+            }
+
+            .nav-links {
+                display: none;
+                position: fixed;
+                top: 60px;
+                left: 0;
+                right: 0;
+                background: rgba(255, 255, 255, 0.98);
+                flex-direction: column;
+                padding: 2rem 1.5rem;
+                gap: 1rem;
+                z-index: 999;
+                max-height: calc(100vh - 60px);
+                overflow-y: auto;
+                border-bottom: 2px solid var(--border);
+                animation: slideInDown 0.3s ease;
+            }
+
+            .nav-links.active {
+                display: flex;
+            }
+
+            .hamburger {
+                display: flex;
+            }
+
+            .nav-cta {
+                gap: 0.5rem;
+            }
+
+            .features-grid,
+            .steps-container,
+            .testimonial-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .hero h1 {
+                word-break: break-word;
+            }
+
+            .final-cta {
+                border-radius: 20px;
+                margin: 2rem 1rem;
+            }
+
+            .footer-content {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 480px) {
+            nav {
+                padding: 0.6rem 0.8rem;
+            }
+
+            .logo {
+                gap: 0.4rem;
+            }
+
+            .nav-cta {
+                gap: 0.3rem;
+            }
+
+            .hero-cta {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .hero-cta .btn {
+                width: 100%;
+            }
+
+            .final-cta .btn {
+                margin: 0.5rem 0;
+            }
+
+            .float-shape {
+                opacity: 0.05;
+            }
+        }
+
+        @keyframes slideInDown {
+            from {
+                opacity: 0;
+                transform: translateY(-20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        /* Scroll reveal */
+        .reveal {
+            opacity: 0;
+            transform: translateY(40px);
+            transition: all 0.7s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .reveal.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    </style>
+
+</head>
+<body>
+
+    <!-- NAVBAR -->
+    {% block nav %}
+    <nav id="navbar">
+        <div class="logo" onclick="window.location.href='/'">
+            <span class="logo-emoji">🎯</span>
+            <span>AdDraw</span>
+        </div>
+        <ul class="nav-links" id="navLinks">
+            <li><a href="#features">Features</a></li>
+            <li><a href="#how">How It Works</a></li>
+            <li><a href="#faq">FAQ</a></li>
+        </ul>
+        <div class="nav-cta">
+            <button class="btn btn-secondary btn-sm" onclick="gotoLogin()">Sign In</button>
+            <button class="btn btn-primary btn-sm" onclick="gotoRegister()">Sign up</button>
+            <div class="hamburger" id="hamburger">
+                <span></span>
+                <span></span>
+                <span></span>
+            </div>
+        </div>
+    </nav>
+    {% endblock %}
+
+    <!-- FLOATING SHAPES -->
+    <div class="float-shape shape-1"></div>
+    <div class="float-shape shape-2"></div>
+    <div class="float-shape shape-3"></div>
+
+    <!-- HERO SECTION -->
+    {% block main %}
+    <section class="hero">
+        <div class="hero-content">
+            <h1>Watch. Pick. Win. Real Money Daily.</h1>
+            <p>India's first completely free daily prediction platform. Watch a 30-second ad, pick your lucky number, and win real money—no deposit required.</p>
+            
+            <div class="hero-cta">
+                <button class="btn btn-primary">
+                    <span>🚀</span> Start Playing Now
+                </button>
+                <button class="btn btn-secondary">
+                    <span>📖</span> Learn More
+                </button>
+            </div>
+
+            <div class="hero-badge">
+                <div class="badge-icon">✓</div>
+                <span><strong>100% Free</strong> • Instant UPI Payouts • Daily Prizes</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- FEATURES SECTION -->
+    <section class="section features" id="features">
+        <div class="section-title">
+            <h2>Why Players Love AdDraw</h2>
+            <p>The most innovative daily prediction experience</p>
+        </div>
+
+        <div class="features-grid">
+            <div class="feature-card reveal">
+                <div class="feature-icon">⚡</div>
+                <h3>Super Fast</h3>
+                <p>30-second ad watch. Instant submission. Same-day results. Everything you need in 2 minutes.</p>
+            </div>
+
+            <div class="feature-card reveal">
+                <div class="feature-icon">💰</div>
+                <h3>Real Money</h3>
+                <p>Win and withdraw directly to your UPI. Minimum ₹299. No waiting, no hassle, instant payouts.</p>
+            </div>
+
+            <div class="feature-card reveal">
+                <div class="feature-icon">🔒</div>
+                <h3>100% Transparent</h3>
+                <p>Results from real-world data: Sensex, Bitcoin, IPL scores. Verify any result instantly.</p>
+            </div>
+
+            <div class="feature-card reveal">
+                <div class="feature-icon">🔥</div>
+                <h3>Daily Streaks</h3>
+                <p>Play daily and unlock bonus picks, rewards, and exclusive benefits. Build your winning streak.</p>
+            </div>
+
+            <div class="feature-card reveal">
+                <div class="feature-icon">📱</div>
+                <h3>Mobile Optimized</h3>
+                <p>Perfect on any Indian device. Lightning-fast loading. Play anywhere, anytime.</p>
+            </div>
+
+            <div class="feature-card reveal">
+                <div class="feature-icon">👥</div>
+                <h3>Community Driven</h3>
+                <p>Compete on leaderboards. Earn referral rewards. Join thousands winning daily.</p>
+            </div>
+        </div>
+    </section>
+    
+
+    <!-- HOW IT WORKS -->
+    <section class="section how-it-works" id="how">
+        <div class="section-title">
+            <h2>Simple. Fast. Rewarding.</h2>
+            <p>Just 4 steps to start winning real money</p>
+        </div>
+
+        <div class="steps-container">
+            <div class="step-card reveal">
+                <div class="step-number">1</div>
+                <h3>Sign Up</h3>
+                <p>Register with your phone number in one tap. No documents. No verification hassle.</p>
+            </div>
+
+            <div class="step-card reveal">
+                <div class="step-number">2</div>
+                <h3>Watch Ad</h3>
+                <p>Watch 30 seconds of advertisement. That's how we keep it 100% free for you.</p>
+            </div>
+
+            <div class="step-card reveal">
+                <div class="step-number">3</div>
+                <h3>Pick Number</h3>
+                <p>Choose any number 1-99. Use our lucky predictor tool or trust your gut feeling.</p>
+            </div>
+
+            <div class="step-card reveal">
+                <div class="step-number">4</div>
+                <h3>Win & Withdraw</h3>
+                <p>Daily results at 3:35 PM. Win real money. Get instant UPI payouts.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- TESTIMONIALS -->
+    <section class="section testimonials" id="testimonials">
+        <div class="section-title">
+            <h2>Winners Trust AdDraw</h2>
+            <p>Real people winning real money every day</p>
+        </div>
+
+        <div class="testimonial-grid">
+            <div class="testimonial-card reveal">
+                <div class="stars">⭐ ⭐ ⭐ ⭐ ⭐</div>
+                <p class="testimonial-text">"I won ₹2,500 in just 2 weeks! Super easy to use. The payouts are instant—money in my UPI account within minutes."</p>
+                <div class="testimonial-author">
+                    <div class="avatar">RK</div>
+                    <div class="author-info">
+                        <h4>Rajesh Kumar</h4>
+                        <p>Mumbai • Verified Winner</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="testimonial-card reveal">
+                <div class="stars">⭐ ⭐ ⭐ ⭐ ⭐</div>
+                <p class="testimonial-text">"Love that it's completely free and transparent. The daily streak system keeps me engaged. Won ₹850 last week!"</p>
+                <div class="testimonial-author">
+                    <div class="avatar">AP</div>
+                    <div class="author-info">
+                        <h4>Anjali Patel</h4>
+                        <p>Ahmedabad • Verified Winner</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="testimonial-card reveal">
+                <div class="stars">⭐ ⭐ ⭐ ⭐ ⭐</div>
+                <p class="testimonial-text">"Best thing? Results are based on real data (Sensex, Bitcoin). Super transparent. Won ₹1,200 and withdrew immediately!"</p>
+                <div class="testimonial-author">
+                    <div class="avatar">PS</div>
+                    <div class="author-info">
+                        <h4>Priya Singh</h4>
+                        <p>Delhi • Verified Winner</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- FINAL CTA -->
+    <section class="final-cta reveal">
+        <div class="final-cta-content">
+            <h2>Ready to Start Winning?</h2>
+            <p>Join thousands of Indians earning real money daily. It's free, it's instant, it's addictive.</p>
+            <div style="display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap; margin-top: 1.5rem;">
+                <button class="btn btn-primary">🎮 Play Free Today</button>
+                <button class="btn btn-primary">📲 Get App (Soon)</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- FAQ SECTION -->
+    <section class="section faq" id="faq">
+        <div class="section-title">
+            <h2>Questions? We Have Answers</h2>
+            <p>Everything you need to know about AdDraw</p>
+        </div>
+
+        <div class="faq-container">
+            <div class="faq-item reveal">
+                <div class="faq-question">
+                    <span>Is AdDraw really 100% free?</span>
+                    <span class="faq-toggle">+</span>
+                </div>
+                <div class="faq-answer">
+                    Yes! Completely free. No deposits required. No hidden charges. We're funded by advertisers, so all benefits go to you.
+                </div>
+            </div>
+
+            <div class="faq-item reveal">
+                <div class="faq-question">
+                    <span>How are daily winning numbers generated?</span>
+                    <span class="faq-toggle">+</span>
+                </div>
+                <div class="faq-answer">
+                    Our winning numbers come from real public data. Monday-Friday: Sensex closing (last 2 digits). Saturday: IPL/T20 last over. Sunday: Bitcoin price (last 2 digits). Everything is verifiable!
+                </div>
+            </div>
+
+            <div class="faq-item reveal">
+                <div class="faq-question">
+                    <span>How do I withdraw my winnings?</span>
+                    <span class="faq-toggle">+</span>
+                </div>
+                <div class="faq-answer">
+                    Go to Wallet → Click Withdraw → Enter your UPI ID → Confirm. Money reaches your account instantly. Minimum withdrawal is ₹299.
+                </div>
+            </div>
+
+            <div class="faq-item reveal">
+                <div class="faq-question">
+                    <span>Can I play multiple times per day?</span>
+                    <span class="faq-toggle">+</span>
+                </div>
+                <div class="faq-answer">
+                    Standard: 1 pick per day. Build a daily streak and unlock up to 5 picks daily. Premium members get 3 picks daily from day 1.
+                </div>
+            </div>
+
+            <div class="faq-item reveal">
+                <div class="faq-question">
+                    <span>How does the referral program work?</span>
+                    <span class="faq-toggle">+</span>
+                </div>
+                <div class="faq-answer">
+                    Share your unique code. When a friend signs up and plays their first ad, you both get ₹5! Earn unlimited referral rewards.
+                </div>
+            </div>
+
+            <div class="faq-item reveal">
+                <div class="faq-question">
+                    <span>Is my data safe?</span>
+                    <span class="faq-toggle">+</span>
+                </div>
+                <div class="faq-answer">
+                    100% safe. Bank-level encryption. We use Supabase (trusted by Fortune 500 companies). Your UPI details are never stored—Razorpay handles all payments securely.
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- FOOTER -->
+    <footer>
+        <div class="footer-content">
+            <div class="footer-col">
+                <h4>🎯 AdDraw</h4>
+                <p>India's first ad-funded daily prediction platform. Free. Fair. Transparent.</p>
+                <div class="social-links">
+                    <a href="#" title="Facebook">f</a>
+                    <a href="#" title="Twitter">𝕏</a>
+                    <a href="#" title="Instagram">📷</a>
+                    <a href="#" title="WhatsApp">💬</a>
+                </div>
+            </div>
+
+            <div class="footer-col">
+                <h4>Product</h4>
+                <ul>
+                    <li><a href="#how">How It Works</a></li>
+                    <li><a href="#features">Features</a></li>
+                    <li><a href="#">Premium Plan</a></li>
+                    <li><a href="#">Android App</a></li>
+                </ul>
+            </div>
+
+            <div class="footer-col">
+                <h4>Company</h4>
+                <ul>
+                    <li><a href="#">About Us</a></li>
+                    <li><a href="#">Blog</a></li>
+                    <li><a href="#">Careers</a></li>
+                    <li><a href="#">Press</a></li>
+                </ul>
+            </div>
+
+            <div class="footer-col">
+                <h4>Legal</h4>
+                <ul>
+                    <li><a href="#">Terms & Conditions</a></li>
+                    <li><a href="#">Privacy Policy</a></li>
+                    <li><a href="#">Responsible Gaming</a></li>
+                    <li><a href="#">Contact Support</a></li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="footer-bottom">
+            <p>&copy; 2024 AdDraw. All rights reserved. Made with ❤️ for India.</p>
+            <p>AdDraw is a digital entertainment platform. Play responsibly. Must be 18+ to participate.</p>
+        </div>
+    </footer>
+    {% endblock %}
+
+    <!-- JAVASCRIPT -->
+    <script>
+        // Hamburger Menu Toggle
+        const hamburger = document.getElementById('hamburger');
+        const navLinks = document.getElementById('navLinks');
+
+        hamburger.addEventListener('click', () => {
+            hamburger.classList.toggle('active');
+            navLinks.classList.toggle('active');
+        });
+
+        // Close menu when link is clicked
+        navLinks.querySelectorAll('a').forEach(link => {
+            link.addEventListener('click', () => {
+                hamburger.classList.remove('active');
+                navLinks.classList.remove('active');
+            });
+        });
+
+        // Navbar scroll effect
+        const navbar = document.getElementById('navbar');
+        window.addEventListener('scroll', () => {
+            if (window.scrollY > 50) {
+                navbar.classList.add('scrolled');
+            } else {
+                navbar.classList.remove('scrolled');
+            }
+        });
+
+        // FAQ Accordion
+        document.querySelectorAll('.faq-item').forEach(item => {
+            const question = item.querySelector('.faq-question');
+            question.addEventListener('click', () => {
+                document.querySelectorAll('.faq-item').forEach(other => {
+                    if (other !== item) other.classList.remove('active');
+                });
+                item.classList.toggle('active');
+            });
+        });
+
+        // Smooth scroll for nav links
+        document.querySelectorAll('a[href^="#"]').forEach(link => {
+            link.addEventListener('click', e => {
+                const href = link.getAttribute('href');
+                if (href === '#') return;
+                e.preventDefault();
+                const target = document.querySelector(href);
+                if (target) {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            });
+        });
+
+        // Scroll reveal animation
+        const revealElements = document.querySelectorAll('.reveal');
+        const observerOptions = {
+            threshold: 0.1,
+            rootMargin: '0px 0px -50px 0px'
+        };
+
+        const observer = new IntersectionObserver(entries => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add('visible');
+                    observer.unobserve(entry.target);
+                }
+            });
+        }, observerOptions);
+
+        revealElements.forEach(el => observer.observe(el));
+
+        // Initial reveal for elements already in view
+        setTimeout(() => {
+            revealElements.forEach(el => {
+                const rect = el.getBoundingClientRect();
+                if (rect.top < window.innerHeight) {
+                    el.classList.add('visible');
+                }
+            });
+        }, 100);
+
+        console.log('✨ AdDraw Landing Page Loaded Successfully!');
+
+        function gotoLogin() {
+            window.location.href = '/login';
+        }
+
+        function gotoRegister() {
+            window.location.href = '/register';
+        }
+    </script>
+
+</body>
+</html>

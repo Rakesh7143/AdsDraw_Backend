@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------
+# Secrets / environment
+# ---------------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# ---------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+env/
+venv/
+.venv/
+ENV/
+
+# ---------------------------------------------------------------
+# Django
+# ---------------------------------------------------------------
+# Local database (production uses its own database)
+db.sqlite3
+db.sqlite3-journal
+*.sqlite3
+
+# User uploads (profile pics, UPI QR codes, payment proofs)
+media/
+
+# collectstatic output (STATIC_ROOT) - regenerated on every build
+/static/
+
+# Logs
+*.log
+logs/
+
+# ---------------------------------------------------------------
+# Testing / tooling
+# ---------------------------------------------------------------
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# ---------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini

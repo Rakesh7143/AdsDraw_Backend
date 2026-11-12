@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+</head>
+<body>
+
+    <h2>❌ Withdrawal Request Rejected</h2>
+
+    <p>Hello <strong>{{ user_name }}</strong>,</p>
+
+    <p>
+        We regret to inform you that your withdrawal request has been rejected.
+    </p>
+
+    <table border="1" cellpadding="8">
+        <tr>
+            <td><strong>Withdrawal ID</strong></td>
+            <td>#{{ withdrawal_id }}</td>
+        </tr>
+        <tr>
+            <td><strong>Amount</strong></td>
+            <td>₹{{ amount }}</td>
+        </tr>
+    </table>
+
+    <br>
+
+    <p><strong>Reason:</strong></p>
+
+    <p>{{ reason }}</p>
+
+    <br>
+
+    <p>
+        If you believe this was done in error, please contact our support team.
+    </p>
+
+    <p>
+        Regards,<br>
+        AdDraw Team
+    </p>
+
+</body>
+</html>

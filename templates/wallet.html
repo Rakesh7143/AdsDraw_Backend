@@ -1,0 +1,928 @@
+{% extends 'user_dashboard.html' %}
+
+{% block main %}
+<style>
+    /* ===== WALLET PAGE STYLES ===== */
+    .wallet-container {
+        max-width: 1300px;
+        margin: 0 auto;
+        padding: 1.5rem 0 2rem;
+    }
+
+    .wallet-header {
+        margin-bottom: 1.8rem;
+    }
+    .wallet-header h1 {
+        font-family: var(--font-heading);
+        font-size: 1.7rem;
+        font-weight: 700;
+        color: var(--text-dark);
+        letter-spacing: -0.5px;
+    }
+    .wallet-header p {
+        color: var(--text-muted);
+        font-size: 0.88rem;
+    }
+
+    /* Hero Wallet Card */
+    .wallet-hero {
+        background: linear-gradient(135deg, #6C63FF 0%, #8B5CF6 50%, #FBBF24 100%);
+        border-radius: var(--radius-xl);
+        padding: 1.8rem 2rem;
+        color: white;
+        margin-bottom: 1.5rem;
+        box-shadow: 0 16px 40px rgba(108, 99, 255, 0.3);
+        position: relative;
+        overflow: hidden;
+    }
+    .wallet-hero::before {
+        content: '';
+        position: absolute;
+        top: -30%;
+        right: -10%;
+        width: 300px;
+        height: 300px;
+        background: radial-gradient(circle, rgba(255,255,255,0.15) 0%, transparent 70%);
+        border-radius: 50%;
+    }
+    .wallet-hero::after {
+        content: '';
+        position: absolute;
+        bottom: -20%;
+        left: -5%;
+        width: 200px;
+        height: 200px;
+        background: radial-gradient(circle, rgba(255,255,255,0.1) 0%, transparent 70%);
+        border-radius: 50%;
+    }
+    .wallet-hero-content {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 1.5rem;
+    }
+    .balance-section {
+        flex: 1;
+        min-width: 200px;
+    }
+    .balance-label {
+        font-size: 0.8rem;
+        text-transform: uppercase;
+        letter-spacing: 1.2px;
+        opacity: 0.85;
+        margin-bottom: 0.4rem;
+    }
+    .balance-amount {
+        font-family: var(--font-heading);
+        font-size: 3.2rem;
+        font-weight: 800;
+        line-height: 1;
+        margin-bottom: 0.5rem;
+    }
+    .balance-updated {
+        font-size: 0.72rem;
+        opacity: 0.7;
+    }
+    .stats-row {
+        display: flex;
+        gap: 1.5rem;
+        flex-wrap: wrap;
+        flex: 1;
+        justify-content: flex-end;
+    }
+    .hero-stat {
+        text-align: center;
+        min-width: 80px;
+    }
+    .hero-stat .hs-label {
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        opacity: 0.8;
+    }
+    .hero-stat .hs-value {
+        font-family: var(--font-heading);
+        font-size: 1.3rem;
+        font-weight: 700;
+    }
+
+    /* Withdrawal Section */
+    .withdraw-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 1.4rem 1.6rem;
+        box-shadow: var(--shadow-sm);
+        margin-bottom: 1.5rem;
+        transition: var(--transition-smooth);
+    }
+    .withdraw-card:hover {
+        box-shadow: var(--shadow-md);
+    }
+    .withdraw-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+    }
+    .withdraw-title {
+        font-family: var(--font-heading);
+        font-weight: 700;
+        font-size: 1rem;
+        color: var(--text-dark);
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+    }
+    .progress-wrap-wallet {
+        margin-bottom: 0.8rem;
+    }
+    .progress-info-row-wallet {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.7rem;
+        color: var(--text-muted);
+        margin-bottom: 0.4rem;
+        font-weight: 500;
+    }
+    .progress-bar-wallet {
+        height: 10px;
+        background: #F1F5F9;
+        border-radius: 10px;
+        overflow: hidden;
+    }
+    .progress-fill-wallet {
+        height: 100%;
+        border-radius: 10px;
+        background: linear-gradient(90deg, #6C63FF, #8B5CF6);
+        box-shadow: 0 0 10px rgba(108, 99, 255, 0.3);
+        transition: width 1s ease;
+    }
+    .eligibility-badge {
+        display: inline-block;
+        padding: 0.25rem 0.8rem;
+        border-radius: 50px;
+        font-size: 0.7rem;
+        font-weight: 600;
+        letter-spacing: 0.3px;
+    }
+    .eligible {
+        background: #DCFCE7;
+        color: #15803D;
+    }
+    .not-eligible {
+        background: #FEE2E2;
+        color: #B91C1C;
+    }
+    .btn-withdraw {
+        background: linear-gradient(135deg, #FBBF24, #F59E0B);
+        color: #1E293B;
+        padding: 0.7rem 1.8rem;
+        border-radius: 50px;
+        font-weight: 700;
+        font-size: 0.9rem;
+        border: none;
+        cursor: pointer;
+        box-shadow: var(--shadow-gold);
+        transition: all var(--transition-smooth);
+        font-family: var(--font-body);
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        white-space: nowrap;
+    }
+    .btn-withdraw:hover:not(:disabled) {
+        transform: translateY(-3px);
+        box-shadow: 0 14px 36px rgba(251, 191, 36, 0.45);
+    }
+    .btn-withdraw:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+        background: #CBD5E1;
+        color: #64748B;
+        box-shadow: none;
+    }
+
+    /* Stats Grid */
+    .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 0.8rem;
+        margin-bottom: 1.5rem;
+    }
+    .stat-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        padding: 1rem 1.2rem;
+        box-shadow: var(--shadow-xs);
+        transition: var(--transition-smooth);
+        text-align: center;
+    }
+    .stat-card:hover {
+        box-shadow: var(--shadow-md);
+        transform: translateY(-2px);
+    }
+    .stat-icon {
+        font-size: 1.5rem;
+        margin-bottom: 0.3rem;
+    }
+    .stat-label {
+        font-size: 0.65rem;
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        color: var(--text-muted);
+        font-weight: 600;
+    }
+    .stat-value {
+        font-family: var(--font-heading);
+        font-weight: 700;
+        font-size: 1.2rem;
+        color: var(--text-dark);
+    }
+    .stat-value.gold {
+        color: var(--accent-gold-dark);
+    }
+    .stat-value.green {
+        color: var(--success);
+    }
+    .stat-value.red {
+        color: var(--danger);
+    }
+
+    /* Table Card */
+    .table-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 1.3rem 1.5rem;
+        box-shadow: var(--shadow-sm);
+        margin-bottom: 1.5rem;
+        overflow-x: auto;
+    }
+    .table-card h3 {
+        font-family: var(--font-heading);
+        font-weight: 700;
+        font-size: 0.95rem;
+        margin-bottom: 0.8rem;
+        color: var(--text-dark);
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+    }
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.78rem;
+    }
+    th {
+        text-align: left;
+        padding: 0.6rem 0.5rem;
+        color: var(--text-muted);
+        font-weight: 600;
+        border-bottom: 1px solid var(--border);
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    td {
+        padding: 0.6rem 0.5rem;
+        border-bottom: 1px solid var(--border-light);
+        color: var(--text-dark);
+    }
+    .badge-status {
+        display: inline-block;
+        padding: 0.2rem 0.6rem;
+        border-radius: 50px;
+        font-weight: 600;
+        font-size: 0.65rem;
+        letter-spacing: 0.2px;
+    }
+    .badge-won {
+        background: #DCFCE7;
+        color: #15803D;
+    }
+    .badge-lost {
+        background: #FEE2E2;
+        color: #B91C1C;
+    }
+    .badge-pending {
+        background: #FEF3C7;
+        color: #92400E;
+    }
+    .badge-approved {
+        background: #DCFCE7;
+        color: #15803D;
+    }
+    .badge-rejected {
+        background: #FEE2E2;
+        color: #B91C1C;
+    }
+
+    /* Widgets row */
+    .widgets-row {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 1rem;
+        margin-bottom: 1.5rem;
+    }
+    .widget-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 1.3rem 1.4rem;
+        box-shadow: var(--shadow-xs);
+        transition: var(--transition-smooth);
+    }
+    .widget-card:hover {
+        box-shadow: var(--shadow-md);
+        transform: translateY(-2px);
+    }
+    .widget-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 0.8rem;
+        flex-wrap: wrap;
+        gap: 0.3rem;
+    }
+    .widget-title {
+        font-family: var(--font-heading);
+        font-weight: 700;
+        font-size: 0.85rem;
+        color: var(--text-dark);
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+    }
+    .ref-code-box-wallet {
+        background: #F8FAFC;
+        border: 1.5px dashed #E2E8F0;
+        border-radius: var(--radius-sm);
+        padding: 0.5rem 0.8rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin-bottom: 0.6rem;
+    }
+    .ref-code-wallet {
+        font-family: 'Plus Jakarta Sans', monospace;
+        font-weight: 700;
+        font-size: 0.8rem;
+        color: var(--primary);
+        letter-spacing: 0.5px;
+    }
+    .btn-sm {
+        padding: 0.3rem 0.8rem;
+        border-radius: 6px;
+        font-weight: 600;
+        font-size: 0.65rem;
+        cursor: pointer;
+        border: none;
+        font-family: var(--font-body);
+        transition: var(--transition-fast);
+    }
+    .btn-copy-wallet {
+        background: var(--primary-bg);
+        color: var(--primary);
+    }
+    .btn-copy-wallet:hover {
+        background: #DDD6FE;
+    }
+    .btn-wa-wallet {
+        background: #DCFCE7;
+        color: #15803D;
+    }
+    .btn-wa-wallet:hover {
+        background: #BBF7D0;
+    }
+
+    /* Performance Chart Placeholder */
+    .chart-placeholder {
+        background: #F8FAFC;
+        border-radius: var(--radius-sm);
+        padding: 1rem;
+        text-align: center;
+        color: var(--text-muted);
+        font-size: 0.75rem;
+        height: 100px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px dashed var(--border);
+    }
+
+    /* Notifications List */
+    .notif-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+    .notif-item-wallet {
+        display: flex;
+        gap: 0.6rem;
+        font-size: 0.72rem;
+        padding: 0.4rem 0;
+        border-bottom: 1px solid var(--border-light);
+    }
+    .notif-item-wallet:last-child {
+        border-bottom: none;
+    }
+    .notif-dot-wallet {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-top: 0.35rem;
+        flex-shrink: 0;
+    }
+
+    /* Security badge */
+    .security-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        background: #DCFCE7;
+        color: #15803D;
+        padding: 0.2rem 0.7rem;
+        border-radius: 50px;
+        font-size: 0.65rem;
+        font-weight: 600;
+    }
+
+    /* Responsive */
+    @media (max-width: 1100px) {
+        .stats-grid {
+            grid-template-columns: repeat(2, 1fr);
+        }
+        .widgets-row {
+            grid-template-columns: 1fr;
+        }
+    }
+    @media (max-width: 768px) {
+        .wallet-hero-content {
+            flex-direction: column;
+            text-align: center;
+        }
+        .stats-row {
+            justify-content: center;
+        }
+        .stats-grid {
+            grid-template-columns: repeat(2, 1fr);
+        }
+        .balance-amount {
+            font-size: 2.5rem;
+        }
+        .withdraw-card {
+            text-align: center;
+        }
+    }
+    @media (max-width: 480px) {
+        .stats-grid {
+            grid-template-columns: 1fr;
+        }
+        .wallet-hero {
+            padding: 1.2rem 1.5rem;
+        }
+        .balance-amount {
+            font-size: 2rem;
+        }
+        .table-card {
+            padding: 0.8rem;
+        }
+        table {
+            font-size: 0.7rem;
+        }
+    }
+
+    /* Count-up animation class */
+    .count-up {
+        transition: all 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+</style>
+
+<div class="wallet-container">
+    <!-- Page Header -->
+    <div class="wallet-header reveal">
+        <h1>💰 My Wallet</h1>
+        <p>Manage your earnings, withdrawals and winnings.</p>
+    </div>
+
+    <!-- Hero Wallet Card -->
+    <div class="wallet-hero reveal">
+        <div class="wallet-hero-content">
+            <div class="balance-section">
+                <div class="balance-label">💰 Available Balance</div>
+                <div class="balance-amount" id="walletBalance">₹12,450.00</div>
+                <div class="balance-updated">Last updated: <span id="lastUpdated">Just now</span></div>
+            </div>
+            <div class="stats-row">
+                <div class="hero-stat">
+                    <div class="hs-label">Total Earnings</div>
+                    <div class="hs-value" id="totalEarnings">₹18,900.00</div>
+                </div>
+                <div class="hero-stat">
+                    <div class="hs-label">Total Withdrawn</div>
+                    <div class="hs-value" id="totalWithdrawn">₹6,450.00</div>
+                </div>
+                <div class="hero-stat">
+                    <div class="hs-label">Referral Earnings</div>
+                    <div class="hs-value" id="referralEarnings">₹1,800.00</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Withdrawal Section -->
+    <div class="withdraw-card reveal">
+        <div class="withdraw-header">
+            <span class="withdraw-title">💸 Withdraw Funds</span>
+            <span class="eligibility-badge eligible" id="eligibilityBadge">✅ Eligible</span>
+        </div>
+        <div class="progress-wrap-wallet">
+            <div class="progress-info-row-wallet">
+                <span>Minimum Withdrawal: ₹300</span>
+                <span id="progressText">₹12,450.00 / ₹300</span>
+            </div>
+            <div class="progress-bar-wallet">
+                <div class="progress-fill-wallet" id="withdrawProgressFill" style="width: 100%;"></div>
+            </div>
+        </div>
+        <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:0.8rem;" id="withdrawMessage">
+            You are eligible for withdrawal. Minimum ₹300 required.
+        </div>
+        <button class="btn-withdraw" id="withdrawBtn" onclick="simulateWithdraw()">
+            💸 Withdraw Now
+        </button>
+    </div>
+
+    <!-- Statistics Cards -->
+    <div class="stats-grid reveal">
+        <div class="stat-card">
+            <div class="stat-icon">🏆</div>
+            <div class="stat-label">Total Wins</div>
+            <div class="stat-value gold" id="totalWins">24</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon">❌</div>
+            <div class="stat-label">Total Losses</div>
+            <div class="stat-value red" id="totalLosses">98</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon">📊</div>
+            <div class="stat-label">Winning Rate</div>
+            <div class="stat-value green" id="winRate">19.7%</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon">🔥</div>
+            <div class="stat-label">Current Streak</div>
+            <div class="stat-value" style="color:#F97316;" id="currentStreak">12 Days</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon">⭐</div>
+            <div class="stat-label">Best Streak</div>
+            <div class="stat-value purple-text" id="bestStreak">30 Days</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon">🎯</div>
+            <div class="stat-label">Total Picks</div>
+            <div class="stat-value" id="totalPicks">122</div>
+        </div>
+    </div>
+
+    <!-- Recent Pick History -->
+    <div class="table-card reveal">
+        <h3>📅 Recent Pick History</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Picked</th>
+                    <th>Winning #</th>
+                    <th>Status</th>
+                    <th>Prize</th>
+                </tr>
+            </thead>
+            <tbody id="pickHistoryTable">
+                <tr>
+                    <td>12 Jun 2026</td>
+                    <td>#42</td>
+                    <td>#42</td>
+                    <td><span class="badge-status badge-won">🏆 Won</span></td>
+                    <td>₹2,500</td>
+                </tr>
+                <tr>
+                    <td>11 Jun 2026</td>
+                    <td>#17</td>
+                    <td>#89</td>
+                    <td><span class="badge-status badge-lost">❌ Lost</span></td>
+                    <td>₹0</td>
+                </tr>
+                <tr>
+                    <td>10 Jun 2026</td>
+                    <td>#67</td>
+                    <td>#67</td>
+                    <td><span class="badge-status badge-won">🏆 Won</span></td>
+                    <td>₹850</td>
+                </tr>
+                <tr>
+                    <td>09 Jun 2026</td>
+                    <td>#23</td>
+                    <td>#15</td>
+                    <td><span class="badge-status badge-lost">❌ Lost</span></td>
+                    <td>₹0</td>
+                </tr>
+                <tr>
+                    <td>08 Jun 2026</td>
+                    <td>#88</td>
+                    <td>#88</td>
+                    <td><span class="badge-status badge-won">🏆 Won</span></td>
+                    <td>₹1,200</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Recent Withdrawals -->
+    <div class="table-card reveal">
+        <h3>💳 Recent Withdrawals</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>Amount</th>
+                    <th>Status</th>
+                    <th>Date</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>₹3,500</td>
+                    <td><span class="badge-status badge-pending">Pending</span></td>
+                    <td>10 Jun 2026</td>
+                </tr>
+                <tr>
+                    <td>₹5,000</td>
+                    <td><span class="badge-status badge-approved">Approved</span></td>
+                    <td>02 Jun 2026</td>
+                </tr>
+                <tr>
+                    <td>₹1,000</td>
+                    <td><span class="badge-status badge-rejected">Rejected</span></td>
+                    <td>28 May 2026</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Widgets Row (Referral & Performance) -->
+    <div class="widgets-row reveal">
+        <!-- Referral Earnings Widget -->
+        <div class="widget-card">
+            <div class="widget-header">
+                <span class="widget-title">👥 Referral Earnings</span>
+                <span class="card-badge purple">Earn ₹5</span>
+            </div>
+            <div class="ref-code-box-wallet">
+                <span class="ref-code-wallet">RAHULX42AD</span>
+                <button class="btn-sm btn-copy-wallet" onclick="copyReferralCode()">📋 Copy</button>
+            </div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;font-size:0.72rem;color:var(--text-muted);margin-bottom:0.6rem;">
+                <span>👥 12 Referrals</span>
+                <span>💵 ₹1,800 Earned</span>
+            </div>
+            <button class="btn-sm btn-wa-wallet" style="width:100%;padding:0.5rem;" onclick="shareWhatsApp()">
+                💬 Share on WhatsApp
+            </button>
+        </div>
+
+        <!-- Performance Section -->
+        <div class="widget-card">
+            <div class="widget-header">
+                <span class="widget-title">📈 Performance</span>
+                <span class="card-badge green">+12% this month</span>
+            </div>
+            <div class="chart-placeholder">
+                📊 Earnings Chart — Coming Soon
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-top:0.6rem;font-size:0.72rem;color:var(--text-muted);">
+                <span>Monthly: <strong style="color:var(--text-dark);">₹2,400</strong></span>
+                <span>Weekly: <strong style="color:var(--text-dark);">₹650</strong></span>
+                <span>Avg Prize: <strong style="color:var(--text-dark);">₹780</strong></span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Gamification & Insights Row -->
+    <div class="widgets-row reveal">
+        <!-- Gamification Widget -->
+        <div class="widget-card">
+            <div class="widget-header">
+                <span class="widget-title">🏅 Achievements</span>
+                <span class="card-badge gold">VIP Silver</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:0.6rem;font-size:0.72rem;">
+                <div style="flex:1;min-width:70px;text-align:center;padding:0.4rem;background:#F8FAFC;border-radius:8px;">
+                    <div style="font-size:1.3rem;">🔥</div>
+                    <div style="font-weight:600;">12 Days</div>
+                    <div style="color:var(--text-muted);">Streak</div>
+                </div>
+                <div style="flex:1;min-width:70px;text-align:center;padding:0.4rem;background:#FEF3C7;border-radius:8px;">
+                    <div style="font-size:1.3rem;">🏆</div>
+                    <div style="font-weight:600;">₹2,500</div>
+                    <div style="color:var(--text-muted);">Highest Prize</div>
+                </div>
+                <div style="flex:1;min-width:70px;text-align:center;padding:0.4rem;background:#DCFCE7;border-radius:8px;">
+                    <div style="font-size:1.3rem;">🎯</div>
+                    <div style="font-weight:600;">122</div>
+                    <div style="color:var(--text-muted);">Total Picks</div>
+                </div>
+                <div style="flex:1;min-width:70px;text-align:center;padding:0.4rem;background:#EDE9FE;border-radius:8px;">
+                    <div style="font-size:1.3rem;">⭐</div>
+                    <div style="font-weight:600;">Silver</div>
+                    <div style="color:var(--text-muted);">VIP Status</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Lucky Number Insights -->
+        <div class="widget-card">
+            <div class="widget-header">
+                <span class="widget-title">🍀 Lucky Number Insights</span>
+            </div>
+            <div style="font-size:0.72rem;color:var(--text-muted);">
+                <p><strong style="color:var(--text-dark);">Most Picked:</strong> #42 (18 times)</p>
+                <p><strong style="color:var(--text-dark);">Most Successful:</strong> #67 (5 wins)</p>
+                <p><strong style="color:var(--text-dark);">Recent Trend:</strong> #7, #23, #42 trending</p>
+                <p><strong style="color:var(--text-dark);">Suggested:</strong> 
+                    <span style="color:var(--accent-gold-dark);">7</span>, 
+                    <span style="color:var(--accent-gold-dark);">23</span>, 
+                    <span style="color:var(--accent-gold-dark);">42</span>, 
+                    <span style="color:var(--accent-gold-dark);">88</span>
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Notifications & Security -->
+    <div class="widgets-row reveal">
+        <!-- Notifications Card -->
+        <div class="widget-card">
+            <div class="widget-header">
+                <span class="widget-title">🔔 Wallet Activity</span>
+            </div>
+            <div class="notif-list">
+                <div class="notif-item-wallet">
+                    <span class="notif-dot-wallet" style="background:#22C55E;"></span>
+                    <span>₹2,500 prize credited for today's win.</span>
+                </div>
+                <div class="notif-item-wallet">
+                    <span class="notif-dot-wallet" style="background:#F59E0B;"></span>
+                    <span>₹3,500 withdrawal pending approval.</span>
+                </div>
+                <div class="notif-item-wallet">
+                    <span class="notif-dot-wallet" style="background:#3B82F6;"></span>
+                    <span>₹1,000 referral bonus received from Priya M.</span>
+                </div>
+                <div class="notif-item-wallet">
+                    <span class="notif-dot-wallet" style="background:#EF4444;"></span>
+                    <span>₹1,000 withdrawal rejected (KYC incomplete).</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Security Section -->
+        <div class="widget-card">
+            <div class="widget-header">
+                <span class="widget-title">🔒 Security</span>
+            </div>
+            <div style="font-size:0.72rem;color:var(--text-muted);">
+                <p><span class="security-badge">🔐 Wallet Protected</span></p>
+                <p style="margin-top:0.5rem;">✅ Verified Account</p>
+                <p>📝 KYC Status: <strong style="color:#F59E0B;">Pending</strong></p>
+                <p>🛡️ Withdrawal Security: 2-Factor Enabled</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // ===== COUNT-UP ANIMATION ON LOAD =====
+    function animateValue(element, start, end, duration) {
+        let startTimestamp = null;
+        const step = (timestamp) => {
+            if (!startTimestamp) startTimestamp = timestamp;
+            const progress = Math.min((timestamp - startTimestamp) / duration, 1);
+            const current = progress * (end - start) + start;
+            element.textContent = '₹' + current.toFixed(2);
+            if (progress < 1) {
+                window.requestAnimationFrame(step);
+            }
+        };
+        window.requestAnimationFrame(step);
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        // Animate wallet balance and stats with count-up
+        const balanceEl = document.getElementById('walletBalance');
+        const totalEarningsEl = document.getElementById('totalEarnings');
+        const totalWithdrawnEl = document.getElementById('totalWithdrawn');
+        const referralEarningsEl = document.getElementById('referralEarnings');
+
+        // Store final values
+        const finalBalance = 12450.00;
+        const finalEarnings = 18900.00;
+        const finalWithdrawn = 6450.00;
+        const finalReferral = 1800.00;
+
+        // Clear and animate
+        animateValue(balanceEl, 0, finalBalance, 1500);
+        animateValue(totalEarningsEl, 0, finalEarnings, 1500);
+        animateValue(totalWithdrawnEl, 0, finalWithdrawn, 1500);
+        animateValue(referralEarningsEl, 0, finalReferral, 1500);
+
+        // Update last updated time
+        document.getElementById('lastUpdated').textContent = new Date().toLocaleTimeString('en-IN', {hour: '2-digit', minute:'2-digit'});
+
+        // Check withdrawal eligibility (balance >= 300)
+        const withdrawBtn = document.getElementById('withdrawBtn');
+        const eligibilityBadge = document.getElementById('eligibilityBadge');
+        const withdrawMessage = document.getElementById('withdrawMessage');
+        const progressFill = document.getElementById('withdrawProgressFill');
+        const progressText = document.getElementById('progressText');
+
+        const currentBalance = finalBalance;
+        const minWithdraw = 300;
+        const isEligible = currentBalance >= minWithdraw;
+        const progressPercent = Math.min((currentBalance / minWithdraw) * 100, 100);
+
+        progressFill.style.width = progressPercent + '%';
+        progressText.textContent = `₹${currentBalance.toFixed(2)} / ₹${minWithdraw}`;
+
+        if (isEligible) {
+            withdrawBtn.disabled = false;
+            withdrawBtn.textContent = '💸 Withdraw Now';
+            eligibilityBadge.className = 'eligibility-badge eligible';
+            eligibilityBadge.textContent = '✅ Eligible';
+            withdrawMessage.textContent = 'You are eligible for withdrawal. Minimum ₹300 required.';
+        } else {
+            withdrawBtn.disabled = true;
+            withdrawBtn.textContent = '🔒 Withdrawal Locked';
+            eligibilityBadge.className = 'eligibility-badge not-eligible';
+            eligibilityBadge.textContent = '❌ Not Eligible';
+            withdrawMessage.textContent = `₹${(minWithdraw - currentBalance).toFixed(2)} more required to unlock withdrawal.`;
+        }
+    });
+
+    // ===== SIMULATE WITHDRAWAL =====
+    function simulateWithdraw() {
+        const btn = document.getElementById('withdrawBtn');
+        btn.innerHTML = '<span class="spinner"></span> Processing...';
+        btn.disabled = true;
+
+        setTimeout(() => {
+            btn.innerHTML = '✅ Withdrawal Initiated';
+            // Trigger confetti if available
+            if (typeof triggerConfetti === 'function') {
+                triggerConfetti();
+            }
+            if (typeof showToast === 'function') {
+                showToast('🎉 Withdrawal of ₹500 initiated successfully!');
+            }
+            setTimeout(() => {
+                btn.innerHTML = '💸 Withdraw Now';
+                btn.disabled = false;
+            }, 3000);
+        }, 2000);
+    }
+
+    // ===== COPY REFERRAL CODE =====
+    function copyReferralCode() {
+        navigator.clipboard.writeText('RAHULX42AD').then(() => {
+            if (typeof showToast === 'function') {
+                showToast('📋 Referral code copied!');
+            } else {
+                alert('Referral code copied!');
+            }
+        });
+    }
+
+    // ===== WHATSAPP SHARE =====
+    function shareWhatsApp() {
+        const code = 'RAHULX42AD';
+        const url = `https://wa.me/?text=Join%20AdDraw%20and%20win%20real%20money%20daily!%20Use%20my%20referral%20code%20${code}%20to%20get%20₹5%20bonus.%20Sign%20up%20now:%20https://addraw.app`;
+        window.open(url, '_blank');
+    }
+
+    // Scroll reveal (already in dashboard, but ensure elements are observed)
+    document.querySelectorAll('.reveal').forEach(el => {
+        if (el.getBoundingClientRect().top < window.innerHeight) {
+            el.classList.add('visible');
+        }
+    });
+</script>
+{% endblock %}
