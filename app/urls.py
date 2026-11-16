@@ -13,6 +13,8 @@ from .admin_users import (
     admin_create_user, admin_referrals_overview, admin_reset_link, admin_set_password,
     admin_user_detail, manage_users_api, password_reset_page,
 )
+from .presence import admin_live_users, presence_ping
+from .games import game_convert, game_finish, game_start, games_home
 
 urlpatterns  = [
     path('', TemplateView.as_view(template_name='home.html'), name='home'),
@@ -74,6 +76,13 @@ urlpatterns  = [
     path('api/admin/results/', admin_daily_results, name='admin_daily_results'),
     path('api/admin/settings/', admin_settings, name='admin_settings'),
     path('api/admin/audit-log/', admin_audit_log, name='admin_audit_log'),
+    path('api/admin/live-users/', admin_live_users, name='admin_live_users'),
+    path('api/presence/ping/', presence_ping, name='presence_ping'),
+    # mini games & coins
+    path('api/games/', games_home, name='games_home'),
+    path('api/games/convert/', game_convert, name='game_convert'),
+    path('api/games/session/<uuid:session_id>/finish/', game_finish, name='game_finish'),
+    path('api/games/<slug:slug>/start/', game_start, name='game_start'),
     # account & trust
     path('api/app-config/', app_config, name='app_config'),
     path('api/results/history/', result_history, name='result_history'),

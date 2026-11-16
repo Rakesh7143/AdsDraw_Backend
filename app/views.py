@@ -581,6 +581,11 @@ def admin_dashboard_api(request):
         'total_winners': total_winners,
         'total_prize_distributed': float(total_prize_distributed),
     }
+    from .presence import live_counts  # local import: presence imports admin_users
+    try:
+        data.update(live_counts())  # active_now, logged_in_users, today_visitors
+    except Exception:
+        logger.exception('live_counts failed')
     return Response(data, status=status.HTTP_200_OK)
 
 
@@ -1655,6 +1660,8 @@ def get_today_winners(date, limit=20):
         # =====================================
         fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
+        # fake_winners = FakeWinner.objects.all() # don't remove this line, it's just for testing
+
         for fake in fake_winners:
 
             winners_list.append({
@@ -2263,6 +2270,13 @@ def get_recent_winners(request):
             FakeWinner.objects.none()  # generated winners are never shown to users
         )
 
+        # Fake winners
+        # fake_winners = (
+        #     FakeWinner.objects
+        #     .select_related('result')      # don't remove this line, it's just for testing
+        #     .order_by('-created_at')[:10]
+        # )
+
         for f in fake_winners:
             data.append({
                 'user_initials': f.name[:2].upper(),
@@ -2400,6 +2414,14 @@ def daily_winners_by_date_api(request):
 
     # Fake winners — always included, even when real_qs is empty
     fake_qs = FakeWinner.objects.none()  # generated winners are never shown to users
+
+    # fake_qs = FakeWinner.objects.filter(
+    #             result=result
+    #         ).select_related(                 # Don't remove this line, it's just for testing
+    #             'result'
+    #         ).order_by(               
+    #             '-created_at'
+    #         )
 
     for f in fake_qs:
         winners_data.append({
@@ -2868,6 +2890,10 @@ def today_winners_api(request):
     # Fake Winners
     fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
+    # fake_winners = FakeWinner.objects.filter(
+    #     result=result           # don't remove this line, it's just for testing
+    # ).select_related('result') 
+
     for fake in fake_winners:
         data.append({
             'name': fake.name,
@@ -2926,6 +2952,11 @@ def daily_winners_details(request, result_id):
 
     fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
+    # fake_winners = FakeWinner.objects.filter(
+    #     result=result                             # don't remove this line, it's just for testing
+    # ).select_related('result')
+
+    
     for fake in fake_winners:
         data.append({
             'name': fake.name,

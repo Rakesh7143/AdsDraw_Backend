@@ -1057,3 +1057,212 @@ class SecurityAndTrustTests(BaseTestCase):
     def test_winners_day_not_announced_and_bad_date(self):
         self.assertFalse(self.api.get('/api/winners/day/?date=2020-01-01').data['announced'])
         self.assertEqual(self.api.get('/api/winners/day/?date=nope').status_code, 400)
+
+
+@override_settings(**TEST_SETTINGS)
+class PresenceAndLiveUsersTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        from rest_framework_simplejwt.tokens import RefreshToken
+        self.RefreshToken = RefreshToken
+        self.admin = CustomUser.objects.create_superuser(username='live_admin', email='la@example.com', password=STRONG_PASSWORD)
+        self.alice = make_user('alice_live')
+        self.bob = make_user('bob_live')
+
+    def ping(self, user, event):
+        return self.as_user(user).post('/api/presence/ping/', {'event': event}, format='json')
+
+    def live(self, days=30):
+        return self.as_user(self.admin).get(f'/api/admin/live-users/?days={days}')
+
+    def test_ping_requires_login(self):
+        self.assertEqual(self.client.post('/api/presence/ping/', {'event': 'open'}, format='json').status_code, 401)
+
+    def test_open_heartbeat_background_cycle(self):
+        from .models import AppVisit
+        self.ping(self.alice, 'open')
+        self.ping(self.alice, 'heartbeat')
+        self.ping(self.alice, 'open')
+        v = AppVisit.objects.get(user=self.alice)
+        self.assertEqual(v.opens, 2)  # heartbeats don't count as opens
+        self.assertEqual(self.live().data['summary']['active_now'], 1)
+
+        self.ping(self.alice, 'background')
+        self.assertEqual(self.live().data['summary']['active_now'], 0)
+        self.assertEqual(self.live().data['summary']['today_visitors'], 1)  # still visited today
+
+    def test_stale_users_are_not_active(self):
+        from .models import AppVisit
+        self.ping(self.bob, 'open')
+        AppVisit.objects.filter(user=self.bob).update(last_seen=timezone.now() - timedelta(minutes=10))
+        data = self.live().data
+        self.assertEqual(data['summary']['active_now'], 0)
+        self.assertEqual(data['active_users'], [])
+
+    def test_admins_are_excluded(self):
+        self.ping(self.admin, 'open')
+        self.ping(self.alice, 'open')
+        data = self.live().data
+        self.assertEqual(data['summary']['active_now'], 1)
+        self.assertEqual([u['id'] for u in data['active_users']], [self.alice.id])
+
+    def test_logged_in_counts_unexpired_not_blacklisted_sessions(self):
+        self.RefreshToken.for_user(self.alice)
+        self.RefreshToken.for_user(self.alice)  # second device
+        bob_token = self.RefreshToken.for_user(self.bob)
+        self.RefreshToken.for_user(self.admin)
+        s = self.live().data['summary']
+        self.assertEqual((s['logged_in_users'], s['logged_in_sessions']), (2, 3))
+
+        bob_token.blacklist()  # bob logged out
+        s = self.live().data['summary']
+        self.assertEqual((s['logged_in_users'], s['logged_in_sessions']), (1, 2))
+
+    def test_daily_series_is_zero_filled(self):
+        from .models import AppVisit
+        today = timezone.localdate()
+        AppVisit.objects.create(user=self.alice, date=today - timedelta(days=2), opens=3)
+        AppVisit.objects.create(user=self.bob, date=today - timedelta(days=2), opens=1)
+        self.ping(self.alice, 'open')
+        data = self.live(7).data
+        self.assertEqual(len(data['series']), 7)
+        by_date = {r['date']: r for r in data['series']}
+        self.assertEqual(by_date[(today - timedelta(days=2)).isoformat()]['visitors'], 2)
+        self.assertEqual(by_date[(today - timedelta(days=2)).isoformat()]['opens'], 4)
+        self.assertEqual(by_date[(today - timedelta(days=1)).isoformat()]['visitors'], 0)
+        self.assertEqual(data['summary']['today_visitors'], 1)
+        self.assertEqual(data['summary']['peak']['visitors'], 2)
+
+    def test_live_users_is_admin_only(self):
+        self.assertEqual(self.as_user(self.alice).get('/api/admin/live-users/').status_code, 403)
+
+    def test_dashboard_overview_includes_live_counts(self):
+        self.ping(self.alice, 'open')
+        data = self.as_user(self.admin).get('/api/admin/dashboard/').data
+        self.assertEqual(data['active_now'], 1)
+        self.assertIn('logged_in_users', data)
+
+
+@override_settings(**TEST_SETTINGS, GAME_DAILY_COIN_CAP=60, GAME_GOAL_REWARDS_PER_DAY=1)
+class MiniGamesTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = make_user('gamer')
+        self.c = self.as_user(self.user)
+
+    def start(self, slug='sixer-storm', mode='continue'):
+        return self.c.post(f'/api/games/{slug}/start/', {'mode': mode}, format='json')
+
+    def play(self, slug='sixer-storm', seconds=120, plan=None, mode='continue', **report):
+        """Start a play, pretend it began `seconds` ago, then finish it."""
+        from .models import GameSession
+        sid = self.start(slug, mode).data['session']
+        upd = {'started_at': timezone.now() - timedelta(seconds=seconds)}
+        if plan is not None:
+            upd['plan'] = plan
+        GameSession.objects.filter(pk=sid).update(**upd)
+        body = {'score': 50, 'duration': seconds, 'goal_met': False, 'collected': []}
+        body.update(report)
+        return self.c.post(f'/api/games/session/{sid}/finish/', body, format='json')
+
+    def test_home_lists_seven_games(self):
+        data = self.c.get('/api/games/').data
+        self.assertEqual(len(data['games']), 7)
+        self.assertEqual(data['wallet']['coins'], 0)
+        self.assertEqual(data['wallet']['to_next'], 1000)
+
+    def test_pickups_must_be_in_the_server_plan(self):
+        plan = [{'id': 0, 'at': 60, 'value': 10}]
+        r = self.play(plan=plan, collected=[0, 1, 7])   # 1 and 7 were never offered
+        self.assertEqual(r.data['coins']['pickup'], 10)
+        self.assertEqual(r.data['wallet']['coins'], 10)
+
+    def test_pickup_before_its_time_is_ignored(self):
+        r = self.play(seconds=20, plan=[{'id': 0, 'at': 90, 'value': 50}], collected=[0])
+        self.assertEqual(r.data['coins']['total'], 0)
+
+    def test_duration_cannot_exceed_server_clock(self):
+        from .models import GameSession
+        r = self.play(seconds=30, duration=5000, score=10**9)
+        s = GameSession.objects.get(user=self.user)
+        self.assertLessEqual(s.duration, 40)
+        self.assertLess(r.data['score'], 1000)   # score clamped to a believable rate
+
+    def test_goal_reward_big_once_a_day_then_small(self):
+        r1 = self.play(goal_met=True)
+        self.assertTrue(30 <= r1.data['coins']['goal'] <= 50)
+        r2 = self.play(goal_met=True)
+        self.assertTrue(1 <= r2.data['coins']['goal'] <= 3)
+
+    def test_replaying_an_easier_stage_gives_only_the_small_reward(self):
+        with override_settings(GAME_GOAL_REWARDS_PER_DAY=5):
+            self.assertGreaterEqual(self.play(goal_met=True).data['coins']['goal'], 30)   # stage 1 -> 2
+            start = self.start(mode='new').data                                          # back to stage 1
+            self.assertEqual((start['stage'], start['goal_coins']), (1, [1, 3]))
+            r = self.play(goal_met=True, mode='new')
+            self.assertLessEqual(r.data['coins']['goal'], 3)
+
+    def test_goal_too_fast_is_rejected(self):
+        r = self.play(seconds=8, goal_met=True)
+        self.assertEqual(r.data['coins']['goal'], 0)
+        self.assertFalse(r.data['goal_met'])
+
+    def test_daily_cap(self):
+        for slug in ('sixer-storm', 'dune-drift-derby', 'throttle-trail', 'feather-glide', 'hoop-blitz'):
+            r = self.play(slug=slug, goal_met=True)
+        data = self.c.get('/api/games/').data
+        self.assertEqual(data['today']['earned'], 60)
+        self.assertEqual(data['wallet']['coins'], 60)
+        self.assertTrue(r.data['daily_cap_reached'])
+        self.assertEqual(self.start().data['plan'], [])  # no tokens once capped
+
+    def test_finish_only_once(self):
+        from .models import GameSession
+        sid = self.start().data['session']
+        GameSession.objects.filter(pk=sid).update(started_at=timezone.now() - timedelta(seconds=60))
+        body = {'score': 5, 'duration': 60}
+        self.assertEqual(self.c.post(f'/api/games/session/{sid}/finish/', body, format='json').status_code, 200)
+        self.assertEqual(self.c.post(f'/api/games/session/{sid}/finish/', body, format='json').status_code, 409)
+
+    def test_cannot_finish_another_users_session(self):
+        sid = self.start().data['session']
+        other = self.as_user(make_user('gamer2'))
+        self.assertEqual(other.post(f'/api/games/session/{sid}/finish/', {'score': 1, 'duration': 30}, format='json').status_code, 404)
+
+    def test_new_session_abandons_the_open_one(self):
+        from .models import GameSession
+        first = self.start().data['session']
+        self.start()
+        self.assertEqual(GameSession.objects.get(pk=first).status, 'abandoned')
+
+    def test_playtime_bonus_once_per_day(self):
+        coins = 0
+        for _ in range(4):   # 4 x 20 min (the per-play maximum) = 80 min
+            coins += self.play(seconds=1200).data['coins']['bonus']
+        self.assertEqual(coins, 50)
+
+    def test_stage_continue_and_new_game(self):
+        self.assertEqual(self.play(goal_met=True).data['stage'], 2)
+        self.assertEqual(self.start(mode='continue').data['stage'], 2)
+        self.assertEqual(self.start(mode='new').data['stage'], 1)
+
+    def test_scores_tracked(self):
+        self.play(score=40)
+        self.play(score=25)
+        g = next(x for x in self.c.get('/api/games/').data['games'] if x['slug'] == 'sixer-storm')
+        self.assertEqual((g['best_score'], g['last_score'], g['plays']), (40, 25, 2))
+
+    def test_convert_needs_1000_and_credits_wallet(self):
+        from .models import GameWallet
+        self.assertEqual(self.c.post('/api/games/convert/', {}, format='json').status_code, 400)
+        GameWallet.objects.update_or_create(user=self.user, defaults={'coins': 2350})
+        r = self.c.post('/api/games/convert/', {}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['converted_coins'], 2000)
+        self.assertEqual(r.data['rupees'], 20.0)
+        self.assertEqual(r.data['wallet']['coins'], 350)
+        self.user.wallet.refresh_from_db()
+        self.assertEqual(self.user.wallet.available_balance, Decimal('20.00'))
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get('/api/games/').status_code, 401)

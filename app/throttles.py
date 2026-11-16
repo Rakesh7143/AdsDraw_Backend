@@ -55,6 +55,10 @@ ENDPOINT_RULES = {
     'request_withdrawal': ('withdrawal', WRITE),
     'referral_register': ('referral_write', WRITE),
     'referral_activity': ('referral_write', WRITE),
+    'presence_ping': ('presence', WRITE),
+    'game_start': ('game_play', WRITE),
+    'game_finish': ('game_play', WRITE),
+    'game_convert': ('game_convert', WRITE),
     # admin – sensitive one-off actions
     'admin_create_user': ('admin_sensitive', WRITE),
     'admin_set_password': ('admin_sensitive', WRITE),

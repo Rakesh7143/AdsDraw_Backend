@@ -661,3 +661,87 @@ class AppSetting(models.Model):
     value = models.JSONField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.CharField(max_length=150, blank=True, default='')
+
+
+class AppVisit(models.Model):
+    """
+    One row per user per local day they opened the app. Powers the admin
+    'Live users' view: who is active right now and daily visitors.
+    The app pings on open/resume and every minute while it is in the foreground.
+    """
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='app_visits')
+    date = models.DateField(default=timezone.localdate, db_index=True)
+    first_seen = models.DateTimeField(default=timezone.now)
+    last_seen = models.DateTimeField(default=timezone.now, db_index=True)
+    left_at = models.DateTimeField(null=True, blank=True)  # set when the app goes to background
+    opens = models.PositiveIntegerField(default=0)  # app launches / returns from background that day
+    device = models.CharField(max_length=200, blank=True, default='')
+
+    class Meta:
+        ordering = ['-date', '-last_seen']
+        constraints = [models.UniqueConstraint(fields=['user', 'date'], name='unique_app_visit_per_day')]
+
+    def __str__(self):
+        return f'{self.user} @ {self.date}'
+
+
+# ── Mini games & coins ───────────────────────────────────
+class GameWallet(models.Model):
+    """Coin balance from mini games. 1000 coins convert to Rs 10 in the money wallet."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='game_wallet')
+    coins = models.PositiveIntegerField(default=0)
+    lifetime_coins = models.PositiveIntegerField(default=0)
+    converted_coins = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class GameProgress(models.Model):
+    """Per-user, per-game scores and stage (what "Continue" resumes from)."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='game_progress')
+    game = models.CharField(max_length=40)
+    best_score = models.PositiveIntegerField(default=0)
+    last_score = models.PositiveIntegerField(default=0)
+    stage = models.PositiveIntegerField(default=1)
+    best_stage = models.PositiveIntegerField(default=1)
+    plays = models.PositiveIntegerField(default=0)
+    total_seconds = models.PositiveIntegerField(default=0)
+    coins_earned = models.PositiveIntegerField(default=0)
+    last_played = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'game'], name='unique_game_progress')]
+
+
+class GameSession(models.Model):
+    """One play. Created by the server at start (with the coin plan) and closed once at finish."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='game_sessions')
+    game = models.CharField(max_length=40)
+    stage = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=12, default='open', db_index=True)  # open / finished / abandoned
+    plan = models.JSONField(default=list, blank=True)  # coin tokens the server allowed for this play
+    started_at = models.DateTimeField(default=timezone.now, db_index=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    play_date = models.DateField(default=timezone.localdate, db_index=True)
+    duration = models.PositiveIntegerField(default=0)  # seconds, server-capped
+    score = models.PositiveIntegerField(default=0)
+    goal_met = models.BooleanField(default=False)
+    coins_awarded = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['-started_at']
+
+
+class CoinLedger(models.Model):
+    """Every coin movement: pickups, goal rewards, play-time bonus, conversions (negative)."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='coin_ledger')
+    amount = models.IntegerField()
+    kind = models.CharField(max_length=12)  # pickup / goal / playtime / convert
+    game = models.CharField(max_length=40, blank=True, default='')
+    session = models.ForeignKey(GameSession, on_delete=models.SET_NULL, null=True, blank=True)
+    note = models.CharField(max_length=120, blank=True, default='')
+    date = models.DateField(default=timezone.localdate, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
