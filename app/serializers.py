@@ -5,6 +5,18 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from .models import *
 
+import io
+import re
+import os
+import uuid as _uuid
+
+from django.core.files.base import ContentFile
+from PIL import Image, ImageOps
+
+PROFILE_PIC_MAX_BYTES = 5 * 1024 * 1024   # upload limit
+PROFILE_PIC_SIZE = 512                     # stored as max 512x512 JPEG
+PROFILE_PIC_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}
+
 User = get_user_model()
 
 
@@ -147,12 +159,13 @@ class LoginSerializer(serializers.Serializer):
 class UserProfileSerializer(serializers.ModelSerializer):
     upi_id = serializers.SerializerMethodField()
     upi_scanner_url = serializers.SerializerMethodField()
+    is_admin = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
             'id', 'first_name', 'last_name', 'username', 'email',
-            'phone_number', 'profile_pic', 'referral_id', 'upi_id', 'upi_scanner_url'
+            'phone_number', 'profile_pic', 'referral_id', 'upi_id', 'upi_scanner_url', 'is_admin'
         ]
         # email is verified by OTP at signup and referral_id is linked to referred
         # users, so neither may be changed through the profile endpoint.
@@ -163,6 +176,58 @@ class UserProfileSerializer(serializers.ModelSerializer):
         if value and User.objects.filter(phone_number=value).exclude(pk=self.instance.pk if self.instance else None).exists():
             raise serializers.ValidationError("Mobile number already exists.")
         return value
+
+    def validate_first_name(self, value):
+        return (value or '').strip()
+
+    def validate_last_name(self, value):
+        return (value or '').strip()
+
+    def validate_username(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError("Username is required.")
+        if len(value) < 3:
+            raise serializers.ValidationError("Username must be at least 3 characters.")
+        if not re.fullmatch(r'[\w.@+-]+', value):
+            raise serializers.ValidationError("Use only letters, numbers and . _ @ + -")
+        if User.objects.filter(username__iexact=value).exclude(pk=self.instance.pk if self.instance else None).exists():
+            raise serializers.ValidationError("Username already exists.")
+        return value
+
+    def validate_profile_pic(self, image):
+        """Check the upload, fix rotation and store a small square-ish JPEG."""
+        if image is None:
+            return None
+        ext = os.path.splitext(image.name or '')[1].lower()
+        if ext and ext not in PROFILE_PIC_EXTENSIONS:
+            raise serializers.ValidationError("Profile picture must be a JPG, PNG or WEBP image.")
+        if image.size > PROFILE_PIC_MAX_BYTES:
+            raise serializers.ValidationError("Profile picture must be 5MB or smaller.")
+        try:
+            img = Image.open(image)
+            img = ImageOps.exif_transpose(img).convert('RGB')
+        except Exception:
+            raise serializers.ValidationError("Uploaded file is not a valid image.")
+        img.thumbnail((PROFILE_PIC_SIZE, PROFILE_PIC_SIZE), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG', quality=88, optimize=True)
+        return ContentFile(buf.getvalue(), name=f"{_uuid.uuid4().hex}.jpg")
+
+    def update(self, instance, validated_data):
+        old_pic = instance.profile_pic.name if instance.profile_pic else None
+        remove = str(self.initial_data.get('remove_profile_pic', '')).lower() in ('1', 'true', 'yes')
+        if remove and 'profile_pic' not in validated_data:
+            validated_data['profile_pic'] = None
+        instance = super().update(instance, validated_data)
+        new_pic = instance.profile_pic.name if instance.profile_pic else None
+        if old_pic and old_pic != new_pic:
+            instance.profile_pic.storage.delete(old_pic)
+        return instance
+
+    def get_is_admin(self, obj):
+        # Only superusers may open the admin console (matches IsSuperUser on admin APIs)
+        return bool(obj.is_superuser)
 
     def get_upi_id(self, obj):
         wallet = getattr(obj, 'wallet', None)
@@ -211,9 +276,11 @@ class DashboardStatsSerializer(serializers.Serializer):
     user_id = serializers.IntegerField()
     username = serializers.CharField()
     first_name = serializers.CharField()
-    email = serializers.EmailField()
+    email = serializers.EmailField(allow_blank=True)
     referral_id = serializers.CharField()
-    
+    profile_pic = serializers.CharField(allow_null=True, required=False)
+    is_admin = serializers.BooleanField(default=False)
+
     # Wallet
     wallet_balance = serializers.DecimalField(max_digits=10, decimal_places=2)
     total_earnings = serializers.DecimalField(max_digits=10, decimal_places=2)

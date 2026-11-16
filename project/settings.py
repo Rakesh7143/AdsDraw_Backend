@@ -70,6 +70,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'app.security.MaintenanceMiddleware',
 ]
 
 ROOT_URLCONF = 'project.urls'
@@ -134,7 +135,9 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
-CORS_ALLOW_ALL_ORIGINS = True
+# The mobile app does not need CORS. Only allow browser origins you list.
+CORS_ALLOW_ALL_ORIGINS = env_bool('CORS_ALLOW_ALL', DEBUG)
+CORS_ALLOWED_ORIGINS = env_list('CORS_ALLOWED_ORIGINS')
 
 
 AUTH_USER_MODEL = 'app.CustomUser'
@@ -143,39 +146,78 @@ from datetime import timedelta
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=15),  # keep in sync with SESSION_MAX_AGE_MS in frontend utils/auth.ts
     'ALGORITHM': 'HS256',
     'SIGNING_KEY': SECRET_KEY,
 }
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
+        # API is JWT-only. SessionAuthentication made DRF demand a CSRF token
+        # whenever the mobile app sent back a session cookie (-> 403 on login).
+        # The Django admin keeps its own session login.
         'rest_framework_simplejwt.authentication.JWTAuthentication',
-        'rest_framework.authentication.SessionAuthentication',
     ),
-    'DEFAULT_THROTTLE_CLASSES': [],  # we'll apply throttles per-view, not globally
+    # Global caps + per-endpoint limits (see app/throttles.py ENDPOINT_RULES).
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'app.throttles.EndpointRateThrottle',
+    ],
     'DEFAULT_THROTTLE_RATES': {
+        # global
+        'anon': os.getenv('THROTTLE_ANON', '60/min'),
+        'user': os.getenv('THROTTLE_USER', '300/min'),
+        # auth (attached to the views)
         'login': '7/min',
         'register': '5/min',
         'otp': '4/min',
         'password_reset': '4/min',
         'support': '5/hour',
+        # per-endpoint (EndpointRateThrottle)
+        'token_refresh': '30/min',
+        'check_device': '20/min',
+        'account_write': '20/hour',
+        'profile_write': '20/hour',
+        'change_password': '5/hour',
+        'account_delete': '3/hour',
+        'data_export': '5/hour',
+        'pick': '20/min',
+        'spin': '10/min',
+        'ad_watch': '30/min',
+        'withdrawal': '5/hour',
+        'referral_write': '10/hour',
+        'admin_write': '120/min',
+        'admin_sensitive': '60/hour',
     },
+    # Behind nginx set NUM_PROXIES=1 so the real client IP (X-Forwarded-For) is used.
+    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '0')) or None,
 }
 
 
-CACHES = {
-    "default": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": os.getenv("REDIS_URL", "redis://redis:6379/1"),
+# Redis when REDIS_URL is set (Docker / production); otherwise Django's built-in
+# in-memory cache, so `python manage.py runserver` works without a Redis server.
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
 
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-        },
-
-        "KEY_PREFIX": "ADDRAW"
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": REDIS_URL,
+            "OPTIONS": {
+                "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            },
+            "KEY_PREFIX": "ADDRAW",
+        }
     }
-}
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "addraw-dev",
+            "KEY_PREFIX": "ADDRAW",
+        }
+    }
 
 
 LOGIN_URL = 'login'
@@ -225,7 +267,7 @@ CSRF_COOKIE_HTTPONLY = False
 CSRF_TRUSTED_ORIGINS = env_list('CSRF_TRUSTED_ORIGINS')
 
 # Add this to your settings
-SITE_DOMAIN = os.getenv('SITE_DOMAIN', 'https://addraw.in')
+SITE_DOMAIN = os.getenv('SITE_DOMAIN', 'https://adsdraw.in')
 
 # Referral rewards
 REFERRAL_REGISTRATION_BONUS = Decimal('10.00')
@@ -243,6 +285,12 @@ MIN_SECONDS_BETWEEN_ADS = 30        # server-side guard against scripted ad "wat
 PICK_NUMBER_MIN = 1
 PICK_NUMBER_MAX = 99
 PICK_CLOSE_HOUR = 17                # picking closes at 17:00 (TIME_ZONE)
+# Results: at RESULT_ANNOUNCE_HOUR:RESULT_ANNOUNCE_MINUTE (default 17:05), if the admin
+# has NOT set a lucky number, a number is drawn fairly (1-99) and announced automatically.
+# If the admin set a number, the automatic job does nothing - the admin announces it.
+RESULT_AUTO_ANNOUNCE = env_bool('RESULT_AUTO_ANNOUNCE', True)
+RESULT_ANNOUNCE_HOUR = int(os.getenv('RESULT_ANNOUNCE_HOUR', PICK_CLOSE_HOUR))
+RESULT_ANNOUNCE_MINUTE = int(os.getenv('RESULT_ANNOUNCE_MINUTE', 5))
 MIN_WITHDRAWAL_AMOUNT = Decimal('300.00')
 
 # Registration / anti-abuse
@@ -251,6 +299,13 @@ ALLOW_DIRECT_REGISTRATION = env_bool('ALLOW_DIRECT_REGISTRATION', False)
 REQUIRE_DEVICE_FINGERPRINT = env_bool('REQUIRE_DEVICE_FINGERPRINT', False)
 DEVICE_MAX_ACCOUNTS = 3
 DEVICE_REGISTRATION_COOLDOWN_HOURS = 24
+
+# Google Sign-In: OAuth client IDs whose ID tokens we accept (comma-separated).
+# Must include the "Web application" client ID the app passes to GoogleSignin.configure().
+GOOGLE_CLIENT_IDS = env_list('GOOGLE_CLIENT_IDS')
+
+# Admin-generated password reset links expire after 24 hours
+PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
 
 # Email Configuration
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
@@ -279,3 +334,21 @@ LOGGING = {
     },
     'root': {'handlers': ['console'], 'level': os.getenv('LOG_LEVEL', 'INFO')},
 }
+
+
+# ── Security hardening (active when DEBUG is off) ─────────────────────────
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'same-origin'
+SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin'
+X_FRAME_OPTIONS = 'DENY'
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 200
+if not DEBUG:
+    # nginx terminates TLS and forwards X-Forwarded-Proto
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT = env_bool('SECURE_SSL_REDIRECT', False)
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '0'))  # set 31536000 once HTTPS works
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', False)
+
+# Django admin site lives at a non-default path in production (set ADMIN_URL in .env)
+ADMIN_URL = os.getenv('ADMIN_URL', 'admin/').strip('/') + '/'

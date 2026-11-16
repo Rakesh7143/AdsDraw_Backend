@@ -4,10 +4,9 @@ import uuid
 from django.conf import settings
 from django.utils import timezone
 from django.core.validators import MinValueValidator, MaxValueValidator
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 import os
 from django.db import transaction
-from faker import Faker
 
 class CustomUser(AbstractUser):
     """
@@ -144,6 +143,9 @@ class Result(models.Model):
     source = models.CharField(max_length=50, default='admin')
     total_winners = models.IntegerField(default=0)
     total_distributed = models.DecimalField(max_digits=12, decimal_places=2, default=0.0)
+    # Who published the result and when ('admin' = manual, 'auto' = 5 PM automatic job)
+    announced_by = models.CharField(max_length=10, blank=True, default='')
+    announced_at = models.DateTimeField(null=True, blank=True)
     
     class Meta:
         ordering = ['-date']
@@ -152,83 +154,49 @@ class Result(models.Model):
         return f"Result for {self.date}"
     
     def calculate_winners(self):
+        """
+        Share WINNER_SHARE_PERCENT of the prize pool equally between the real players
+        who picked the winning number, and credit their wallets. Nothing else is
+        listed or paid - no generated winners. Called inside publish_result's transaction.
+        """
         if not self.winning_number:
             return
-
-        fake = Faker('en_IN')
-        weights = [25, 20, 15, 10, 8, 7, 6, 5, 2, 2]
+        from .security import conf
 
         with transaction.atomic():
-            # Clear old winners in case this is a recalculation
+            # recalculation safety: remove previous rows for this result
             Winner.objects.filter(result=self).delete()
             FakeWinner.objects.filter(result=self).delete()
 
-            picks = PickedNumber.objects.filter(
-                picked_number=self.winning_number,
-                watch_date=self.date
-            ).select_related('user')
+            picks = list(
+                PickedNumber.objects.filter(picked_number=self.winning_number, watch_date=self.date)
+                .select_related('user')
+            )
+            real_count = len(picks)
+            share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
+            payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
+            per_winner = (payout_pool / real_count).quantize(Decimal('0.01'), rounding=ROUND_DOWN) if real_count else Decimal('0.00')
+            now = timezone.now()
 
-            real_count = picks.count()
+            for pick in picks:
+                pick.is_winner = True
+                pick.prize_amount = per_winner
+                pick.save(update_fields=['is_winner', 'prize_amount'])
 
-            if real_count <= 5:
-                REAL_PERCENT = Decimal('10')
-            elif real_count <= 10:
-                REAL_PERCENT = Decimal('15')
-            elif real_count <= 20:
-                REAL_PERCENT = Decimal('20')
-            else:
-                REAL_PERCENT = Decimal('25')
+                wallet, _ = Wallet.objects.select_for_update().get_or_create(user=pick.user)
+                wallet.available_balance += per_winner
+                wallet.total_earned += per_winner
+                wallet.save()
 
-            FAKE_PERCENT = Decimal('100') - REAL_PERCENT
-            total_pool = Decimal(str(self.prize_pool))
-
-            real_pool = (total_pool * REAL_PERCENT / Decimal('100')).quantize(Decimal('0.01'))
-            fake_pool = (total_pool * FAKE_PERCENT / Decimal('100')).quantize(Decimal('0.01'))
-
-            self.total_winners = real_count
-            prize_per_real_user = Decimal('0.00')
-
-            if real_count > 0:
-                prize_per_real_user = (real_pool / real_count).quantize(Decimal('0.01'))
-
-                for pick in picks:
-                    pick.is_winner = True
-                    pick.prize_amount = prize_per_real_user
-                    pick.save()
-
-                    wallet, _ = Wallet.objects.get_or_create(user=pick.user)
-                    wallet.available_balance += prize_per_real_user
-                    wallet.total_earned += prize_per_real_user
-                    wallet.save()
-
-                    Winner.objects.create(
-                        user=pick.user,
-                        result=self,
-                        winning_number=self.winning_number,
-                        prize_amount=prize_per_real_user,
-                        credited=True,
-                        credited_at=timezone.now()
-                    )
-
-            # Fake winners — always generated, every single day
-            total_weight = sum(weights)
-            for index, weight in enumerate(weights, start=1):
-                prize = (fake_pool * Decimal(weight) / Decimal(total_weight)).quantize(Decimal('0.01'))
-                FakeWinner.objects.create(
-                    result=self,
-                    name=fake.name(),
-                    prize_amount=prize,
-                    rank=index
+                Winner.objects.create(
+                    user=pick.user, result=self, winning_number=self.winning_number,
+                    prize_amount=per_winner, credited=True, credited_at=now,
                 )
 
-            # Only count what was actually paid to real wallets
-            if real_count > 0:
-                self.total_distributed = prize_per_real_user * real_count
-            else:
-                self.total_distributed = Decimal('0.00')
-
+            self.total_winners = real_count
+            self.total_distributed = per_winner * real_count
             self.save()
-    
+
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
         
@@ -657,3 +625,39 @@ class FakeWinner(models.Model):
     def __str__(self):
         return f"{self.rank}. {self.name}"
 
+
+
+class LoginEvent(models.Model):
+    """One row per successful sign-in (powers 'Login activity' for users)."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='login_events')
+    method = models.CharField(max_length=20, default='password')  # password / google
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    device = models.CharField(max_length=200, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class AdminAuditLog(models.Model):
+    """Immutable record of every admin action."""
+    admin = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='admin_actions')
+    admin_username = models.CharField(max_length=150, blank=True, default='')
+    action = models.CharField(max_length=60, db_index=True)
+    target_type = models.CharField(max_length=40, blank=True, default='')
+    target_id = models.CharField(max_length=60, blank=True, default='')
+    summary = models.CharField(max_length=300, blank=True, default='')
+    details = models.JSONField(default=dict, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class AppSetting(models.Model):
+    """Admin-editable runtime settings (overrides for values in settings.py)."""
+    key = models.CharField(max_length=60, unique=True)
+    value = models.JSONField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.CharField(max_length=150, blank=True, default='')

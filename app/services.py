@@ -22,6 +22,7 @@ from .models import (
     Wallet,
     WithdrawalRequest,
 )
+from .security import conf
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -73,8 +74,8 @@ def _locked_withdrawal(withdrawal_id):
 
 def create_withdrawal_request(user, amount):
     """Validate and create a pending withdrawal request for the user."""
-    if amount < settings.MIN_WITHDRAWAL_AMOUNT:
-        raise ServiceError(f'Minimum withdrawal amount is ₹{settings.MIN_WITHDRAWAL_AMOUNT}')
+    if amount < conf('MIN_WITHDRAWAL_AMOUNT'):
+        raise ServiceError(f'Minimum withdrawal amount is ₹{conf('MIN_WITHDRAWAL_AMOUNT')}')
 
     with transaction.atomic():
         wallet = _locked_wallet(user)
@@ -99,7 +100,7 @@ def create_withdrawal_request(user, amount):
 
 def _pay_first_withdrawal_referral_bonus(withdrawal):
     """Give the referrer a one-time bonus on the referred user's first approved withdrawal."""
-    bonus = settings.REFERRAL_FIRST_WITHDRAWAL_BONUS
+    bonus = conf('REFERRAL_FIRST_WITHDRAWAL_BONUS')
 
     referral = (
         Referral.objects
@@ -212,7 +213,7 @@ def process_referral_bonus(new_user, referral_code):
     if not referral_code:
         return False
 
-    bonus = settings.REFERRAL_REGISTRATION_BONUS
+    bonus = conf('REFERRAL_REGISTRATION_BONUS')
 
     with transaction.atomic():
         referrer = User.objects.select_for_update().filter(referral_id=referral_code).first()
@@ -226,7 +227,7 @@ def process_referral_bonus(new_user, referral_code):
             referrer=referrer,
             referred_user=new_user,
             registration_bonus=bonus,
-            activity_bonus=settings.REFERRAL_ACTIVITY_BONUS,
+            activity_bonus=conf('REFERRAL_ACTIVITY_BONUS'),
             registration_reward_paid=True,
         )
 
@@ -270,7 +271,7 @@ def record_referral_activity(user, day=None):
         referral.active_days += 1
         referral.last_active_date = day
 
-        if referral.active_days >= settings.REFERRAL_ACTIVE_DAYS_REQUIRED:
+        if referral.active_days >= conf('REFERRAL_ACTIVE_DAYS_REQUIRED'):
             bonus = referral.activity_bonus
             referrer = User.objects.select_for_update().get(pk=referral.referrer_id)
             credit_wallet(referrer, bonus)

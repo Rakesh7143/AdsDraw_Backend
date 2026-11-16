@@ -1,0 +1,242 @@
+"""
+User account & trust endpoints:
+  public app config (maintenance, support, fair-play rules), change password,
+  login activity, log out everywhere, download my data, delete my account,
+  public result history.
+"""
+import logging
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from .models import (
+    AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, Wallet, Winner, WithdrawalRequest,
+)
+from .security import client_ip, conf, settings_payload
+
+logger = logging.getLogger(__name__)
+
+
+def _logout_everywhere(user, keep_jti=None):
+    for token in OutstandingToken.objects.filter(user=user):
+        if keep_jti and token.jti == keep_jti:
+            continue
+        BlacklistedToken.objects.get_or_create(token=token)
+
+
+# ── public config ────────────────────────────────────────
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([AnonRateThrottle])
+def app_config(request):
+    """Everything the app needs before login: maintenance, min version, support, fair-play rules."""
+    cfg = {item['key']: item['value'] for item in settings_payload(public_only=True)}
+    auto_at = f"{cfg['RESULT_ANNOUNCE_HOUR']:02d}:{cfg['RESULT_ANNOUNCE_MINUTE']:02d}"
+    return Response({
+        'success': True,
+        'server_time': timezone.now().isoformat(),
+        'maintenance': {'enabled': cfg['MAINTENANCE_MODE'], 'message': cfg['MAINTENANCE_MESSAGE']},
+        'min_app_version': cfg['MIN_APP_VERSION'],
+        'broadcast': cfg['BROADCAST_MESSAGE'],
+        'support': {'email': cfg['SUPPORT_EMAIL_PUBLIC'], 'hours': cfg['SUPPORT_HOURS'],
+                    'payout_sla_hours': cfg['PAYOUT_SLA_HOURS']},
+        'company': {'name': cfg['COMPANY_NAME'], 'address': cfg['COMPANY_ADDRESS'], 'gstin': cfg['COMPANY_GSTIN']},
+        'rules': {
+            'pick_close_hour': cfg['PICK_CLOSE_HOUR'],
+            'number_range': [settings.PICK_NUMBER_MIN, settings.PICK_NUMBER_MAX],
+            'auto_draw': cfg['RESULT_AUTO_ANNOUNCE'],
+            'auto_draw_time': auto_at,
+            'winner_share_percent': cfg['WINNER_SHARE_PERCENT'],
+            'min_withdrawal': cfg['MIN_WITHDRAWAL_AMOUNT'],
+            'ads_for_daily_pick': cfg['DAILY_AD_LIMIT'],
+            'referral': {
+                'signup_bonus': cfg['REFERRAL_REGISTRATION_BONUS'],
+                'active_bonus': cfg['REFERRAL_ACTIVITY_BONUS'],
+                'active_days': cfg['REFERRAL_ACTIVE_DAYS_REQUIRED'],
+                'first_withdrawal_bonus': cfg['REFERRAL_FIRST_WITHDRAWAL_BONUS'],
+            },
+        },
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def result_history(request):
+    """Public record of every announced draw (number, winners, amount actually paid)."""
+    results = Result.objects.filter(status='announced').order_by('-date')[:60]
+    return Response({'success': True, 'results': [{
+        'date': r.date.isoformat(),
+        'winning_number': r.winning_number,
+        'prize_pool': float(r.prize_pool),
+        'winners': r.total_winners,
+        'paid': float(r.total_distributed),
+        'method': 'Random draw' if r.source == 'auto_random' else 'Set by admin',
+        'announced_at': r.announced_at.isoformat() if r.announced_at else None,
+    } for r in results]})
+
+
+# ── password ─────────────────────────────────────────────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def change_password(request):
+    """POST {current_password, new_password, logout_others?} -> fresh tokens for this device."""
+    user = request.user
+    current = request.data.get('current_password') or ''
+    new = request.data.get('new_password') or ''
+    if user.has_usable_password() and not user.check_password(current):
+        return Response({'error': 'Current password is incorrect.', 'errors': {'current_password': ['Incorrect password.']}}, status=400)
+    if current and current == new:
+        return Response({'error': 'Choose a different password.', 'errors': {'new_password': ['Same as current password.']}}, status=400)
+    try:
+        validate_password(new, user=user)
+    except DjangoValidationError as e:
+        return Response({'error': 'Password is not strong enough.', 'errors': {'new_password': list(e.messages)}}, status=400)
+
+    user.set_password(new)
+    user.save(update_fields=['password'])
+    if request.data.get('logout_others', True) not in (False, 'false', '0'):
+        _logout_everywhere(user)
+    refresh = RefreshToken.for_user(user)
+    return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
+
+
+# ── sessions ─────────────────────────────────────────────
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def login_activity(request):
+    events = LoginEvent.objects.filter(user=request.user)[:20]
+    here = client_ip(request)
+    return Response({'success': True, 'events': [{
+        'id': e.id, 'at': e.created_at.isoformat(), 'method': e.method, 'device': e.device or 'Unknown device',
+        'ip': e.ip, 'this_network': bool(here and e.ip == here),
+    } for e in events]})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def logout_all(request):
+    """Sign out every device. The caller gets fresh tokens so this device stays signed in."""
+    _logout_everywhere(request.user)
+    refresh = RefreshToken.for_user(request.user)
+    return Response({'success': True, 'message': 'Signed out of all other devices.',
+                     'access': str(refresh.access_token), 'refresh': str(refresh)})
+
+
+# ── my data ──────────────────────────────────────────────
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def export_my_data(request):
+    u = request.user
+    wallet = Wallet.objects.filter(user=u).first()
+    return Response({
+        'exported_at': timezone.now().isoformat(),
+        'profile': {'username': u.username, 'first_name': u.first_name, 'last_name': u.last_name, 'email': u.email,
+                    'phone_number': u.phone_number, 'referral_code': u.referral_id, 'referred_by': u.refferred_by,
+                    'joined': u.date_joined.isoformat()},
+        'wallet': {'balance': str(wallet.available_balance), 'total_earned': str(wallet.total_earned),
+                   'total_withdrawn': str(wallet.total_withdrawn), 'upi_id': wallet.upi_id} if wallet else None,
+        'picks': [{'date': p.watch_date.isoformat(), 'number': p.picked_number, 'won': p.is_winner, 'prize': str(p.prize_amount)}
+                  for p in PickedNumber.objects.filter(user=u).order_by('-watch_date')],
+        'wins': [{'date': w.result.date.isoformat(), 'number': w.winning_number, 'prize': str(w.prize_amount)}
+                 for w in Winner.objects.filter(user=u).select_related('result')],
+        'withdrawals': [{'date': w.created_at.isoformat(), 'amount': str(w.amount), 'status': w.status}
+                        for w in WithdrawalRequest.objects.filter(user=u).order_by('-created_at')],
+        'referrals': [{'username': r.referred_user.username, 'joined': r.created_at.isoformat()}
+                      for r in Referral.objects.filter(referrer=u).select_related('referred_user')],
+        'ads_watched': AdWatch.objects.filter(user=u, is_completed=True).count(),
+        'spins': DailySpin.objects.filter(user=u).count(),
+        'logins': [{'at': e.created_at.isoformat(), 'device': e.device, 'ip': e.ip} for e in LoginEvent.objects.filter(user=u)[:20]],
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def delete_account(request):
+    """
+    POST {password?, confirm: "DELETE"}
+    Anonymises the account and blocks login. Financial records (wallet history,
+    withdrawals, prizes) are kept as required for accounting, without personal details.
+    """
+    user = request.user
+    if (request.data.get('confirm') or '').strip().upper() != 'DELETE':
+        return Response({'error': 'Type DELETE to confirm.'}, status=400)
+    if user.has_usable_password() and not user.check_password(request.data.get('password') or ''):
+        return Response({'error': 'Password is incorrect.', 'errors': {'password': ['Incorrect password.']}}, status=400)
+    if user.is_superuser:
+        return Response({'error': 'Admin accounts cannot be deleted from the app.'}, status=403)
+    if WithdrawalRequest.objects.filter(user=user, status__in=('pending', 'approved')).exists():
+        return Response({'error': 'You have a withdrawal in progress. Wait until it is paid or rejected.'}, status=400)
+
+    with transaction.atomic():
+        uid = user.pk
+        if user.profile_pic:
+            user.profile_pic.delete(save=False)
+        user.username = f'deleted_{uid}'
+        user.first_name = ''
+        user.last_name = ''
+        user.email = None
+        user.phone_number = None
+        user.profile_pic = None
+        user.is_active = False
+        user.set_unusable_password()
+        user.save()
+        Wallet.objects.filter(user=user).update(upi_id=None, upi_scanner=None)
+        LoginEvent.objects.filter(user=user).delete()
+        _logout_everywhere(user)
+    logger.info('User %s deleted their account', uid)
+    return Response({'success': True, 'message': 'Your account has been deleted.'})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def winners_day(request):
+    """
+    GET /api/winners/day/?date=YYYY-MM-DD
+    The day's result as the admin Daily results screen shows it: real players
+    (prize credited) and - if SHOW_GENERATED_WINNERS is on - generated entries,
+    each labelled with `kind` so the app can mark them "Generated · not a real player".
+    """
+    from datetime import datetime
+    from .models import FakeWinner
+
+    date_str = request.GET.get('date')
+    try:
+        day = datetime.strptime(date_str, '%Y-%m-%d').date() if date_str else timezone.localdate()
+    except ValueError:
+        return Response({'error': 'Invalid date. Use YYYY-MM-DD.'}, status=400)
+
+    result = Result.objects.filter(date=day).first()
+    if not result or result.status != 'announced':
+        return Response({'success': True, 'date': day.isoformat(), 'announced': False,
+                         'winning_number': None, 'prize_pool': None, 'winners': [], 'totals': None})
+
+    winners, paid = [], 0.0
+    for w in Winner.objects.filter(result=result).select_related('user').order_by('-prize_amount', 'created_at'):
+        paid += float(w.prize_amount)
+        name = w.user.get_full_name() or w.user.username
+        winners.append({'key': f'real_{w.id}', 'kind': 'real', 'name': name, 'initials': name[:2].upper(),
+                        'prize_amount': float(w.prize_amount), 'credited': w.credited, 'is_you': w.user_id == request.user.id})
+    real_count = len(winners)
+    if conf('SHOW_GENERATED_WINNERS'):
+        for f in FakeWinner.objects.filter(result=result).order_by('rank'):
+            winners.append({'key': f'gen_{f.id}', 'kind': 'generated', 'name': f.name, 'initials': f.name[:2].upper(),
+                            'prize_amount': float(f.prize_amount), 'credited': False, 'is_you': False})
+
+    return Response({
+        'success': True, 'date': day.isoformat(), 'announced': True,
+        'winning_number': result.winning_number, 'prize_pool': float(result.prize_pool),
+        'method': 'Random draw' if result.source == 'auto_random' else 'Set by admin',
+        'winners': winners,
+        'totals': {'real_winners': real_count, 'paid_to_players': round(paid, 2),
+                   'generated_entries': len(winners) - real_count},
+    })

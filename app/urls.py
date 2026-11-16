@@ -1,6 +1,18 @@
 from django.urls import path
 from django.views.generic import TemplateView
 from .views import *
+from .account_api import (
+    app_config, change_password, delete_account, export_my_data, login_activity, logout_all, result_history,
+    winners_day,
+)
+from .admin_activity import (
+    admin_activity, admin_audit_log, admin_cleanup, admin_clear_user_data, admin_daily_results, admin_draw_status,
+    admin_settings,
+)
+from .admin_users import (
+    admin_create_user, admin_referrals_overview, admin_reset_link, admin_set_password,
+    admin_user_detail, manage_users_api, password_reset_page,
+)
 
 urlpatterns  = [
     path('', TemplateView.as_view(template_name='home.html'), name='home'),
@@ -13,6 +25,7 @@ urlpatterns  = [
     path('api/auth/logout/', logout_view, name='logout_api'),
     path('api/auth/profile/', user_profile_view, name='profile_api'),
     path('api/auth/refresh/', refresh_token_view, name='refresh_api'),
+    path('api/auth/google/', google_auth_view, name='google_auth_api'),
     path('api/pick-number/status/', pick_number_status_api, name='pick_number_status_api'),
     path('api/pick-number/', pick_number_api, name='pick_number_api'),
     path('api/wallet/', wallet_data_api, name='wallet_api'),
@@ -49,6 +62,28 @@ urlpatterns  = [
     #admin urls
     path('api/admin/dashboard/', admin_dashboard_api, name='admin_dashboard_api'),
     path('api/admin/users/', manage_users_api, name='manage_users_api'),
+    path('api/admin/users/create/', admin_create_user, name='admin_create_user'),
+    path('api/admin/users/<int:user_id>/', admin_user_detail, name='admin_user_detail'),
+    path('api/admin/users/<int:user_id>/set-password/', admin_set_password, name='admin_set_password'),
+    path('api/admin/users/<int:user_id>/reset-link/', admin_reset_link, name='admin_reset_link'),
+    path('api/admin/referrals/', admin_referrals_overview, name='admin_referrals_overview'),
+    path('api/admin/activity/', admin_activity, name='admin_activity'),
+    path('api/admin/users/<int:user_id>/clear-data/', admin_clear_user_data, name='admin_clear_user_data'),
+    path('api/admin/cleanup/', admin_cleanup, name='admin_cleanup'),
+    path('api/admin/draw-status/', admin_draw_status, name='admin_draw_status'),
+    path('api/admin/results/', admin_daily_results, name='admin_daily_results'),
+    path('api/admin/settings/', admin_settings, name='admin_settings'),
+    path('api/admin/audit-log/', admin_audit_log, name='admin_audit_log'),
+    # account & trust
+    path('api/app-config/', app_config, name='app_config'),
+    path('api/results/history/', result_history, name='result_history'),
+    path('api/winners/day/', winners_day, name='winners_day'),
+    path('api/auth/change-password/', change_password, name='change_password_api'),
+    path('api/auth/login-activity/', login_activity, name='login_activity_api'),
+    path('api/auth/logout-all/', logout_all, name='logout_all_api'),
+    path('api/auth/export/', export_my_data, name='export_data_api'),
+    path('api/auth/delete-account/', delete_account, name='delete_account_api'),
+    path('reset-password/<str:uidb64>/<str:token>/', password_reset_page, name='password_reset_page'),
     path('api/admin/all-picks/', admin_all_picks_api, name='admin_all_picks_api'),
     path('api/admin/least-picked/', least_picked_number_api, name='least_picked_number_api'),
     path('api/admin/set-winning-number/', set_winning_number_api, name='set_winning_number_api'),

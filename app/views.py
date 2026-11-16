@@ -8,7 +8,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
-from django.contrib.auth import get_user_model, login
+from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
@@ -27,8 +27,11 @@ from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 
 from .cache_keys import CacheKeys
+from .draw_service import DrawError, maybe_auto_announce, publish_result
 from .email_service import send_payment_confirmation_email, send_withdrawal_rejection_email
 from .models import *
 from .serializers import *
@@ -43,7 +46,11 @@ from .services import (
     referral_link_window_open,
     reject_withdrawal_request,
 )
+from .security import audit, conf, record_login
 from .throttles import (
+    clear_failed_logins,
+    is_locked_out,
+    register_failed_login,
     LoginRateThrottle,
     OTPRateThrottle,
     PasswordResetRateThrottle,
@@ -57,9 +64,9 @@ logger = logging.getLogger(__name__)
 User = get_user_model()
 
 # Business constants (configured in settings.py)
-REGISTRATION_BONUS = settings.REFERRAL_REGISTRATION_BONUS
-ACTIVITY_BONUS = settings.REFERRAL_ACTIVITY_BONUS
-ACTIVE_DAYS_REQUIRED = settings.REFERRAL_ACTIVE_DAYS_REQUIRED
+REGISTRATION_BONUS = conf('REFERRAL_REGISTRATION_BONUS')
+ACTIVITY_BONUS = conf('REFERRAL_ACTIVITY_BONUS')
+ACTIVE_DAYS_REQUIRED = conf('REFERRAL_ACTIVE_DAYS_REQUIRED')
 
 GENERIC_ERROR = 'Something went wrong. Please try again later.'
 UPI_ID_PATTERN = re.compile(r'^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$')
@@ -106,7 +113,7 @@ def bounded_int(value, default, minimum, maximum):
 
 def daily_ad_limit(extra):
     """Normal daily ads plus any ads required to unlock spin-wheel extra picks."""
-    return settings.DAILY_AD_LIMIT + (extra.ads_required if extra else 0)
+    return conf('DAILY_AD_LIMIT') + (extra.ads_required if extra else 0)
 
 
 def user_initials(user):
@@ -119,7 +126,7 @@ def device_registration_error(fingerprint):
     """Return an error message if this device may not create another account, else None."""
     fingerprint = (fingerprint or '').strip()
     if not fingerprint:
-        if settings.REQUIRE_DEVICE_FINGERPRINT:
+        if conf('REQUIRE_DEVICE_FINGERPRINT'):
             return 'Device verification failed. Please update the app and try again.'
         return None
     if len(fingerprint) > 500:
@@ -128,9 +135,9 @@ def device_registration_error(fingerprint):
     device = DeviceFingerprint.objects.filter(fingerprint=fingerprint).first()
     if not device:
         return None
-    if device.registration_count >= settings.DEVICE_MAX_ACCOUNTS:
+    if device.registration_count >= conf('DEVICE_MAX_ACCOUNTS'):
         return 'Too many accounts from this device.'
-    cooldown = timedelta(hours=settings.DEVICE_REGISTRATION_COOLDOWN_HOURS)
+    cooldown = timedelta(hours=conf('DEVICE_REGISTRATION_COOLDOWN_HOURS'))
     if device.last_registered_at and timezone.now() - device.last_registered_at < cooldown:
         return 'An account was created from this device recently. Please try again later.'
     return None
@@ -397,18 +404,27 @@ def login_view(request):
     """
     Login user with username or email
     POST /api/auth/login/
+    Locks an account for 15 minutes after 5 wrong passwords (independent of IP).
     """
+    identifier = str(request.data.get('login_input') or '')
+    if is_locked_out(identifier):
+        return Response({
+            'status': 'error',
+            'message': 'Too many failed attempts. Try again in 15 minutes or reset your password.',
+        }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
     serializer = LoginSerializer(data=request.data)
-    
+
     if serializer.is_valid():
         user = serializer.validated_data['user']
+        clear_failed_logins(identifier)
+        record_login(request, user, 'password')
         
         # Generate tokens
         refresh = RefreshToken.for_user(user)
 
-        # Create secure Django session
-        login(request, user)
-        
+        # No Django session here: the app authenticates with JWT only.
+
         return Response({
             'status': 'success',
             'message': 'Logged in successfully.',
@@ -425,11 +441,120 @@ def login_view(request):
             'refresh': str(refresh),
         }, status=status.HTTP_200_OK)
     
+    register_failed_login(identifier)
     return Response({
         'status': 'error',
         'message': 'Login failed.',
         'errors': serializer.errors
     }, status=status.HTTP_401_UNAUTHORIZED)
+
+def _unique_username_from_email(email):
+    """Build a unique username (max 30 chars) from the email's local part."""
+    base = re.sub(r'[^\w.@+-]', '', email.split('@')[0])[:20] or 'user'
+    candidate = base
+    while User.objects.filter(username__iexact=candidate).exists():
+        candidate = f"{base}{secrets.randbelow(10**6):06d}"
+    return candidate
+
+
+def _auth_success_response(user, message, status_code, **extra):
+    refresh = RefreshToken.for_user(user)
+    return Response({
+        'status': 'success',
+        'message': message,
+        'user': {
+            'id': user.id,
+            'username': user.username,
+            'email': user.email,
+            'first_name': user.first_name,
+            'referral_id': user.referral_id,
+            'is_staff': user.is_staff,
+            'is_admin': user.is_superuser,
+        },
+        'access': str(refresh.access_token),
+        'refresh': str(refresh),
+        **extra,
+    }, status=status_code)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([LoginRateThrottle])
+def google_auth_view(request):
+    """
+    Sign in (or sign up) with a Google ID token from the mobile app.
+    POST /api/auth/google/  {id_token, device_fingerprint?, referral_code?}
+    """
+    token = (request.data.get('id_token') or '').strip()
+    if not token:
+        return Response({'status': 'error', 'message': 'Google ID token is required.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    if not settings.GOOGLE_CLIENT_IDS:
+        logger.error('GOOGLE_CLIENT_IDS is not configured; Google sign-in disabled.')
+        return Response({'status': 'error', 'message': 'Google sign-in is not available right now.'},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    try:
+        # Verifies signature, expiry and issuer; audience is checked below
+        # because the app may use several client IDs.
+        info = google_id_token.verify_oauth2_token(token, google_requests.Request(), audience=None)
+    except ValueError:
+        return Response({'status': 'error', 'message': 'Invalid Google sign-in. Please try again.'},
+                        status=status.HTTP_401_UNAUTHORIZED)
+
+    if info.get('aud') not in settings.GOOGLE_CLIENT_IDS:
+        return Response({'status': 'error', 'message': 'Invalid Google sign-in. Please try again.'},
+                        status=status.HTTP_401_UNAUTHORIZED)
+
+    email = (info.get('email') or '').strip().lower()
+    if not email or not info.get('email_verified'):
+        return Response({'status': 'error', 'message': 'Your Google account email is not verified.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    user = User.objects.filter(email__iexact=email).first()
+    if user:
+        if not user.is_active:
+            return Response({'status': 'error', 'message': 'This account has been disabled.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        record_login(request, user, 'google')
+        return _auth_success_response(user, 'Logged in successfully.', status.HTTP_200_OK,
+                                      is_new_user=False)
+
+    # New account: same anti-abuse rules as OTP registration
+    fingerprint = request.data.get('device_fingerprint')
+    device_error = device_registration_error(fingerprint)
+    if device_error:
+        return Response({'status': 'error', 'message': device_error}, status=status.HTTP_403_FORBIDDEN)
+
+    try:
+        user = create_user_account(
+            {
+                'username': _unique_username_from_email(email),
+                'email': email,
+                'first_name': (info.get('given_name') or '')[:30],
+                'last_name': (info.get('family_name') or '')[:30],
+            },
+            raw_password=None,  # Google-only account; set_password(None) makes it unusable
+        )
+    except IntegrityError:
+        # Created concurrently by a parallel request: just log that user in
+        user = User.objects.filter(email__iexact=email).first()
+        if not user:
+            return Response({'status': 'error', 'message': 'Could not create account. Please try again.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return _auth_success_response(user, 'Logged in successfully.', status.HTTP_200_OK,
+                                      is_new_user=False)
+
+    referral_code = (request.data.get('referral_code') or '').strip()
+    if referral_code:
+        process_referral_bonus(user, referral_code)
+
+    record_device_registration(fingerprint, user)
+    record_login(request, user, 'google')
+
+    return _auth_success_response(user, 'Account created successfully.', status.HTTP_201_CREATED,
+                                  is_new_user=True)
 
 # ===== Custom Permission Class =====
 class IsSuperUser(BasePermission):
@@ -459,36 +584,7 @@ def admin_dashboard_api(request):
     return Response(data, status=status.HTTP_200_OK)
 
 
-# ===== List Users (with delete) =====
-@api_view(['GET', 'DELETE'])
-@permission_classes([IsAuthenticated, IsSuperUser])
-def manage_users_api(request):
-    if request.method == 'GET':
-        users = User.objects.all().order_by('-date_joined')
-        data = [{
-            'id': user.id,
-            'username': user.username,
-            'email': user.email,
-            'first_name': user.first_name,
-            'is_staff': user.is_staff,
-            'date_joined': user.date_joined.strftime('%d %b %Y'),
-            'referral_id': user.referral_id,
-        } for user in users]
-        return Response(data, status=status.HTTP_200_OK)
-    
-    elif request.method == 'DELETE':
-        user_id = request.data.get('user_id')
-        if not user_id:
-            return Response({'error': 'user_id required'}, status=400)
-        try:
-            user = User.objects.get(id=user_id)
-            if user.is_superuser or user.pk == request.user.pk:
-                return Response({'error': 'Cannot delete superuser'}, status=403)
-            user.delete()
-            return Response({'success': True, 'message': 'User deleted'}, status=200)
-        except User.DoesNotExist:
-            return Response({'error': 'User not found'}, status=404)
-
+# ===== List / delete users: moved to admin_users.manage_users_api =====
 
 # ===== Get All Picked Numbers (admin) =====
 @api_view(['GET'])
@@ -624,7 +720,7 @@ def set_winning_number_api(request):
                 'winning_number': winning_number,
                 'source': 'admin',
                 'status': 'pending',
-                'prize_pool': settings.DEFAULT_PRIZE_POOL,
+                'prize_pool': conf('DEFAULT_PRIZE_POOL'),
             }
         )
         if not created:
@@ -633,6 +729,7 @@ def set_winning_number_api(request):
             result.winning_number = winning_number
             result.save(update_fields=['winning_number'])
 
+    audit(request, 'draw.set_number', result, f'Set lucky number #{winning_number} for {today}', number=winning_number)
     matching_picks = PickedNumber.objects.filter(watch_date=today, picked_number=winning_number).count()
 
     return Response({
@@ -744,7 +841,7 @@ def admin_prize_config(request):
 
     if request.method == 'GET':
         result = Result.objects.filter(date=today).first()
-        prize_pool = result.prize_pool if result else settings.DEFAULT_PRIZE_POOL
+        prize_pool = result.prize_pool if result else conf('DEFAULT_PRIZE_POOL')
         return Response({'today_prize_pool': float(prize_pool)})
 
     amount = request.data.get('amount')
@@ -772,6 +869,7 @@ def admin_prize_config(request):
             result.save(update_fields=['prize_pool'])
 
     invalidate_prize_pool_cache(today)
+    audit(request, 'draw.prize_pool', result, f'Prize pool for {today} set to {amount_decimal}', amount=str(amount_decimal))
 
     return Response({
         'success': True,
@@ -803,7 +901,7 @@ def today_prize_pool_api(request):
         logger.warning(f"Cache read failed for {cache_key}: {e}")
 
     result = Result.objects.filter(date=today).first()
-    prize_pool = result.prize_pool if result else settings.DEFAULT_PRIZE_POOL
+    prize_pool = result.prize_pool if result else conf('DEFAULT_PRIZE_POOL')
     response_data = {'prize_pool': float(prize_pool)}
 
     try:
@@ -832,55 +930,24 @@ def admin_lucky_number_history(request):
 @permission_classes([IsAuthenticated, IsSuperUser])
 def admin_announce_winners(request):
     """
-    Announce today's result. This is the single place where winners are
-    calculated and wallets credited, so it can only ever happen once per day.
+    Announce today's result (manual). Same code path as the automatic 5 PM job,
+    so a result can only ever be published - and paid - once.
     """
-    today = timezone.localdate()
-
-    if is_picking_time_open():
-        return Response(
-            {'error': f'Number picking is still open. Announce after {settings.PICK_CLOSE_HOUR}:00.'},
-            status=400
-        )
-
-    with transaction.atomic():
-        result = Result.objects.select_for_update().filter(date=today).first()
-        if not result or result.status != 'pending':
-            return Response({'error': 'No pending result for today.'}, status=400)
-
-        if not result.winning_number:
-            return Response({'error': 'Winning number not set yet.'}, status=400)
-
-        # Credits real winners' wallets and builds the day's winners list
-        result.calculate_winners()
-
-        result.status = 'announced'
-        result.save(update_fields=['status'])
-
-        WinnerAnnouncement.objects.create(
-            result=result,
-            title="Winners Announced",
-            message=f"Winners for {today.strftime('%d %b %Y')} have been announced. Check the leaderboard now."
-        )
-
-    invalidate_prize_pool_cache(today)
     try:
-        cache.delete(CacheKeys.winners(today.isoformat()))
-    except Exception as e:
-        logger.warning(f"Cache invalidation failed for winners:{today}: {e}")
-
-    prize_per_winner = (
-        result.total_distributed / result.total_winners
-        if result.total_winners > 0 else Decimal('0')
-    )
-
+        outcome = publish_result(auto=False)
+    except DrawError as e:
+        return Response({'error': e.message}, status=e.status)
+    r = outcome.result
+    audit(request, 'draw.announce', r, f'Announced #{r.winning_number} for {r.date}: {r.total_winners} winner(s), paid {r.total_distributed}')
     return Response({
         'success': True,
-        'winning_number': result.winning_number,
-        'total_winners': result.total_winners,
-        'prize_per_winner': float(prize_per_winner),
-        'total_distributed': float(result.total_distributed),
+        'winning_number': r.winning_number,
+        'total_winners': r.total_winners,
+        'prize_per_winner': float(outcome.prize_per_winner),
+        'total_distributed': float(r.total_distributed),
+        'announced_by': r.announced_by,
     }, status=200)
+
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated, IsSuperUser])
@@ -934,6 +1001,7 @@ def admin_payment_requests(request):
     except ServiceError as exc:
         return service_error_response(exc)
 
+    audit(request, f'payout.{action}', withdrawal, f'Payout #{withdrawal.id} {action} ({withdrawal.amount})', amount=str(withdrawal.amount))
     return Response({
         'success': True,
         'message': f'Withdrawal {action} successful',
@@ -1068,7 +1136,7 @@ def pick_number_status_api(request):
         watch_date=today,
         is_completed=True
     ).count()
-    daily_limit = settings.DAILY_AD_LIMIT
+    daily_limit = conf('DAILY_AD_LIMIT')
 
     today_entry = PickedNumber.objects.filter(
         user=user,
@@ -1095,7 +1163,7 @@ def pick_number_status_api(request):
 def is_picking_time_open():
     """Picking is open from midnight until PICK_CLOSE_HOUR (local time)."""
     current_time = timezone.localtime().time()
-    return time(0, 0) <= current_time < time(settings.PICK_CLOSE_HOUR, 0)
+    return time(0, 0) <= current_time < time(conf('PICK_CLOSE_HOUR'), 0)
 
 
 def is_picking_closed(day=None):
@@ -1148,11 +1216,11 @@ def pick_number_api(request):
                 is_completed=True
             ).count()
 
-            if ads_today < settings.DAILY_AD_LIMIT:
+            if ads_today < conf('DAILY_AD_LIMIT'):
                 return JsonResponse(
                     {
                         'error': (
-                            f'You must watch {settings.DAILY_AD_LIMIT} ads today. '
+                            f'You must watch {conf('DAILY_AD_LIMIT')} ads today. '
                             f'You have watched {ads_today}.'
                         )
                     },
@@ -1326,7 +1394,7 @@ def get_referral_info(user):
         'earnings_per_referral': float(REGISTRATION_BONUS),
         'activity_bonus': float(ACTIVITY_BONUS),
         'active_days_required': ACTIVE_DAYS_REQUIRED,
-        'first_withdrawal_bonus': float(settings.REFERRAL_FIRST_WITHDRAWAL_BONUS),
+        'first_withdrawal_bonus': float(conf('REFERRAL_FIRST_WITHDRAWAL_BONUS')),
     }
 
 
@@ -1585,9 +1653,7 @@ def get_today_winners(date, limit=20):
         # =====================================
         # FAKE WINNERS
         # =====================================
-        fake_winners = FakeWinner.objects.filter(
-            result=result
-        ).order_by('rank')
+        fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
         for fake in fake_winners:
 
@@ -2022,7 +2088,7 @@ def record_ad_watch(request):
             # Ads beyond the normal daily ads count towards unlocking extra picks
             if (
                 extra and is_completed
-                and ads_today >= settings.DAILY_AD_LIMIT
+                and ads_today >= conf('DAILY_AD_LIMIT')
                 and extra.ads_watched < extra.ads_required
             ):
                 extra.ads_watched += 1
@@ -2075,6 +2141,7 @@ def get_dashboard_stats(request):
     """
     Get all dashboard stats for user (Redis-cached, 30s TTL)
     """
+    maybe_auto_announce()  # publishes today's result if it is past the auto time
     user = request.user
     cache_key = CacheKeys.dashboard(user.id)
 
@@ -2114,6 +2181,8 @@ def get_dashboard_stats(request):
             'username': user.username or '',
             'first_name': user.first_name or user.username or 'User',
             'email': user.email or '',
+            'profile_pic': request.build_absolute_uri(user.profile_pic.url) if user.profile_pic else None,
+            'is_admin': bool(user.is_superuser),
             'referral_id': user.referral_id or '',
             'wallet_balance': wallet.available_balance,
             'total_earnings': winnings['total'] or Decimal('0.00'),
@@ -2191,9 +2260,7 @@ def get_recent_winners(request):
 
         # Fake winners
         fake_winners = (
-            FakeWinner.objects
-            .select_related('result')
-            .order_by('-created_at')[:10]
+            FakeWinner.objects.none()  # generated winners are never shown to users
         )
 
         for f in fake_winners:
@@ -2250,12 +2317,22 @@ def pick_history_api(request):
 @permission_classes([IsAuthenticated])
 def withdrawal_history_api(request):
     user = request.user
-    withdrawals = WithdrawalRequest.objects.filter(user=user).order_by('-created_at')[:5]
-    data = [{
-        'amount': float(w.amount),
-        'status': w.status.capitalize(),
-        'date': w.created_at.strftime('%d %b %Y'),
-    } for w in withdrawals]
+    limit = 50 if request.GET.get('all') else 5
+    withdrawals = (
+        WithdrawalRequest.objects.filter(user=user).select_related('payment_proof').order_by('-created_at')[:limit]
+    )
+    data = []
+    for w in withdrawals:
+        proof = getattr(w, 'payment_proof', None)
+        data.append({
+            'id': w.id,
+            'amount': float(w.amount),
+            'status': w.status.capitalize(),
+            'date': w.created_at.strftime('%d %b %Y'),
+            'paid_at': w.paid_at.isoformat() if w.paid_at else None,
+            # transparency: users can open the payment proof the admin uploaded
+            'proof_url': request.build_absolute_uri(proof.proof_file.url) if proof and proof.proof_file else None,
+        })
     return Response(data)
 
 
@@ -2322,11 +2399,7 @@ def daily_winners_by_date_api(request):
         })
 
     # Fake winners — always included, even when real_qs is empty
-    fake_qs = FakeWinner.objects.filter(
-        result=result
-    ).order_by(
-        'rank'
-    )
+    fake_qs = FakeWinner.objects.none()  # generated winners are never shown to users
 
     for f in fake_qs:
         winners_data.append({
@@ -2467,6 +2540,7 @@ def upload_payment_proof(request, withdrawal_id):
     try:
         with transaction.atomic():
             withdrawal, newly_paid = mark_withdrawal_paid(withdrawal_id, request.user)
+            audit(request, 'payout.paid', withdrawal, f'Uploaded proof, payout #{withdrawal.id} paid ({withdrawal.amount})')
             payment_proof, _ = PaymentProof.objects.update_or_create(
                 withdrawal=withdrawal,
                 defaults={
@@ -2511,6 +2585,7 @@ def reject_withdrawal(request, withdrawal_id):
 
     try:
         withdrawal = reject_withdrawal_request(withdrawal_id)
+        audit(request, 'payout.reject', withdrawal, f'Rejected payout #{withdrawal.id} ({withdrawal.amount})', reason=request.data.get('reason', ''))
     except ServiceError as exc:
         return service_error_response(exc)
 
@@ -2537,7 +2612,7 @@ def reject_withdrawal(request, withdrawal_id):
 def spin_wheel(request):
     user = request.user
     today = timezone.localdate()
-    per_chance = settings.ADS_PER_EXTRA_CHANCE
+    per_chance = conf('ADS_PER_EXTRA_CHANCE')
 
     # Reward probabilities: 70% nothing, 25% one chance, 5% two chances
     rand = random.random()
@@ -2724,6 +2799,7 @@ def support_request(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def winner_popup(request):
+    maybe_auto_announce()  # publishes today's result if it is past the auto time
 
     announcement = WinnerAnnouncement.objects.filter(
         is_active=True
@@ -2764,126 +2840,15 @@ def mark_popup_seen(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def leaderboard_status(request):
+    maybe_auto_announce()  # publishes today's result if it is past the auto time
     return Response({
-        "show_leaderboard": timezone.localtime().time() >= time(settings.PICK_CLOSE_HOUR, 0)
+        "show_leaderboard": timezone.localtime().time() >= time(conf('PICK_CLOSE_HOUR'), 0)
     })
-
-# ========================= CALCULATE WINNERS =========================
-
-def calculate_winners(self):
-
-    if not self.winning_number:
-        return
-
-    fake = Faker('en_IN')
-
-    weights = [25, 20, 15, 10, 8, 7, 6, 5, 2, 2]
-
-    with transaction.atomic():
-
-        # Delete old winners if recalculating
-        Winner.objects.filter(
-            result=self
-        ).delete()
-
-        FakeWinner.objects.filter(
-            result=self
-        ).delete()
-
-        winners = PickedNumber.objects.filter(
-            picked_number=self.winning_number,
-            watch_date=self.date
-        ).select_related('user')
-
-        real_count = winners.count()
-
-        # ==================================
-        # DYNAMIC REAL %
-        # ==================================
-        if real_count <= 5:
-            REAL_PERCENT = Decimal('10')
-
-        elif real_count <= 10:
-            REAL_PERCENT = Decimal('15')
-
-        elif real_count <= 20:
-            REAL_PERCENT = Decimal('20')
-
-        else:
-            REAL_PERCENT = Decimal('25')
-
-        FAKE_PERCENT = Decimal('100') - REAL_PERCENT
-
-        total_pool = Decimal(str(self.prize_pool))
-
-        real_pool = (
-            total_pool * REAL_PERCENT / Decimal('100')
-        ).quantize(Decimal('0.01'))
-
-        fake_pool = (
-            total_pool * FAKE_PERCENT / Decimal('100')
-        ).quantize(Decimal('0.01'))
-
-        self.total_winners = real_count
-
-        # ==================================
-        # REAL USERS
-        # ==================================
-        if real_count > 0:
-
-            prize_per_real_user = (
-                real_pool / real_count
-            ).quantize(Decimal('0.01'))
-
-            for pick in winners:
-
-                pick.is_winner = True
-                pick.prize_amount = prize_per_real_user
-                pick.save()
-
-                wallet, _ = Wallet.objects.get_or_create(
-                    user=pick.user
-                )
-
-                wallet.available_balance += prize_per_real_user
-                wallet.total_earned += prize_per_real_user
-                wallet.save()
-
-                Winner.objects.create(
-                    user=pick.user,
-                    result=self,
-                    winning_number=self.winning_number,
-                    prize_amount=prize_per_real_user,
-                    credited=True,
-                    credited_at=timezone.now()
-                )
-
-        # ==================================
-        # FAKE USERS
-        # ==================================
-        total_weight = sum(weights)
-
-        for index, weight in enumerate(weights, start=1):
-
-            prize = (
-                fake_pool *
-                Decimal(weight) /
-                Decimal(total_weight)
-            ).quantize(Decimal('0.01'))
-
-            FakeWinner.objects.create(
-                result=self,
-                name=fake.name(),
-                prize_amount=prize,
-                rank=index
-            )
-
-        self.total_distributed = total_pool
-        self.save()
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def today_winners_api(request):
+    maybe_auto_announce()  # publishes today's result if it is past the auto time
 
     today = timezone.now().date()
 
@@ -2901,9 +2866,7 @@ def today_winners_api(request):
     data = []
 
     # Fake Winners
-    fake_winners = FakeWinner.objects.filter(
-        result=result
-    ).order_by('rank')
+    fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
     for fake in fake_winners:
         data.append({
@@ -2961,9 +2924,7 @@ def daily_winners_details(request, result_id):
 
     data = []
 
-    fake_winners = FakeWinner.objects.filter(
-        result=result
-    )
+    fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
     for fake in fake_winners:
         data.append({

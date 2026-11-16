@@ -17,6 +17,24 @@ services:
       - media_volume:/app/media
     env_file:
       - .env
+    environment:
+      # Docker always uses the redis container, even if .env leaves REDIS_URL empty for local dev
+      REDIS_URL: redis://redis:6379/1
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  # Publishes the daily result at the auto time if the admin has not announced it.
+  # (The API also triggers this lazily; the scheduler makes it exact even with no traffic.)
+  # Note: use Postgres in production - a SQLite file inside each container is not shared.
+  scheduler:
+    build: .
+    container_name: addraw-scheduler
+    command: python manage.py announce_results --loop --interval 30
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/1
     depends_on:
       - redis
     restart: unless-stopped

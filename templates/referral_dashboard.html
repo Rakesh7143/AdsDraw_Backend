@@ -342,7 +342,7 @@
         <div class="ref-code-section">
             <div class="ref-code-label">Your Referral Code</div>
             <div class="ref-code-display">RK8F7A12</div>
-            <div class="ref-link-display">https://addraw.in/register?ref=RK8F7A12</div>
+            <div class="ref-link-display">https://adsdraw.in/register?ref=RK8F7A12</div>
             <div class="share-buttons">
                 <button class="btn-share btn-share-copy" onclick="copyRefLink()">📋 Copy Link</button>
                 <button class="btn-share btn-share-wa" onclick="shareWhatsApp()">📱 WhatsApp</button>
@@ -523,7 +523,7 @@
 <script>
     // Copy referral link
     function copyRefLink() {
-        const link = "https://addraw.in/register?ref=RK8F7A12";
+        const link = "https://adsdraw.in/register?ref=RK8F7A12";
         navigator.clipboard.writeText(link).then(() => {
             if (typeof showToast === 'function') showToast('📋 Referral link copied!');
             else alert('Link copied!');
@@ -531,13 +531,13 @@
     }
     // WhatsApp share
     function shareWhatsApp() {
-        const msg = encodeURIComponent("🎯 Join AdDraw and start playing for free. Use my referral code: RK8F7A12. Get started: https://addraw.in/register?ref=RK8F7A12");
+        const msg = encodeURIComponent("🎯 Join AdDraw and start playing for free. Use my referral code: RK8F7A12. Get started: https://adsdraw.in/register?ref=RK8F7A12");
         window.open(`https://wa.me/?text=${msg}`, '_blank');
     }
     // Email share
     function shareEmail() {
         const subject = "Join AdDraw - Win Real Money Daily";
-        const body = "Use my referral code RK8F7A12 and get ₹10 bonus. Sign up: https://addraw.in/register?ref=RK8F7A12";
+        const body = "Use my referral code RK8F7A12 and get ₹10 bonus. Sign up: https://adsdraw.in/register?ref=RK8F7A12";
         window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
     }
     // Native share
@@ -546,7 +546,7 @@
             navigator.share({
                 title: 'AdDraw Referral',
                 text: 'Join AdDraw and win real money daily. Use my code: RK8F7A12',
-                url: 'https://addraw.in/register?ref=RK8F7A12'
+                url: 'https://adsdraw.in/register?ref=RK8F7A12'
             }).catch(() => {});
         } else {
             copyRefLink();
