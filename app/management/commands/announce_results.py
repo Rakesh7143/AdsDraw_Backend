@@ -12,6 +12,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
 from app.draw_service import run_auto_announce
+from app.retention import maybe_run_retention
 
 
 class Command(BaseCommand):
@@ -25,6 +26,7 @@ class Command(BaseCommand):
         while True:
             close_old_connections()
             outcome = run_auto_announce()
+            maybe_run_retention(background=False)  # daily history clean-up (no-op once done today)
             if outcome:
                 r = outcome.result
                 how = 'random draw'

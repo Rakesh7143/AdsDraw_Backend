@@ -131,7 +131,11 @@ def _pay_first_withdrawal_referral_bonus(withdrawal):
     logger.info("First-withdrawal referral bonus %s credited to user %s", bonus, referrer.pk)
 
 
-def approve_withdrawal(withdrawal_id, admin_user):
+def _inr(amount):
+    return f'₹{amount:,.2f}'.replace('.00', '')
+
+
+def approve_withdrawal(withdrawal_id, admin_user, notify=True):
     """pending -> approved. Deducts the amount from the user's wallet."""
     with transaction.atomic():
         withdrawal = _locked_withdrawal(withdrawal_id)
@@ -152,10 +156,15 @@ def approve_withdrawal(withdrawal_id, admin_user):
         withdrawal.approved_by = admin_user
         withdrawal.approved_at = timezone.now()
         withdrawal.save()
+        if notify:
+            from .notifications import notify_user
+            notify_user(withdrawal.user, 'Withdrawal approved',
+                        f'Your withdrawal of {_inr(withdrawal.amount)} is approved and will be sent to your UPI soon.',
+                        kind='payout', target='payouts')
         return withdrawal
 
 
-def reject_withdrawal_request(withdrawal_id):
+def reject_withdrawal_request(withdrawal_id, reason=''):
     """
     pending/approved -> rejected.
     If the request was already approved, the deducted amount is refunded.
@@ -175,6 +184,10 @@ def reject_withdrawal_request(withdrawal_id):
 
         withdrawal.status = 'rejected'
         withdrawal.save()
+        from .notifications import notify_user
+        notify_user(withdrawal.user, 'Withdrawal not approved',
+                    f'Your withdrawal of {_inr(withdrawal.amount)} was not approved.' + (f' Reason: {reason}' if reason else '') +
+                    ' Any deducted amount is back in your wallet.', kind='payout', target='payouts')
         return withdrawal
 
 
@@ -192,11 +205,14 @@ def mark_withdrawal_paid(withdrawal_id, admin_user):
         if withdrawal.status == 'paid':
             return withdrawal, False
         if withdrawal.status == 'pending':
-            withdrawal = approve_withdrawal(withdrawal_id, admin_user)
+            withdrawal = approve_withdrawal(withdrawal_id, admin_user, notify=False)
 
         withdrawal.status = 'paid'
         withdrawal.paid_at = timezone.now()
         withdrawal.save()
+        from .notifications import notify_user
+        notify_user(withdrawal.user, 'Money sent! 🎉', f'{_inr(withdrawal.amount)} has been paid to your UPI. The payment proof is in Payout history.',
+                    kind='payout', target='payouts')
         return withdrawal, True
 
 

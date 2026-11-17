@@ -47,12 +47,21 @@ def app_config(request):
         'server_time': timezone.now().isoformat(),
         'maintenance': {'enabled': cfg['MAINTENANCE_MODE'], 'message': cfg['MAINTENANCE_MESSAGE']},
         'min_app_version': cfg['MIN_APP_VERSION'],
+        'app_version': cfg['APP_VERSION_NAME'],  # display version set by the admin ('' = use the installed one)
         'broadcast': cfg['BROADCAST_MESSAGE'],
         'support': {'email': cfg['SUPPORT_EMAIL_PUBLIC'], 'hours': cfg['SUPPORT_HOURS'],
                     'payout_sla_hours': cfg['PAYOUT_SLA_HOURS']},
         'company': {'name': cfg['COMPANY_NAME'], 'address': cfg['COMPANY_ADDRESS'], 'gstin': cfg['COMPANY_GSTIN']},
+        'ads': {
+            'auto_enabled': cfg['AUTO_ADS_ENABLED'],
+            'interval_minutes': cfg['AUTO_AD_INTERVAL_MINUTES'],
+            'max_per_day': cfg['AUTO_AD_MAX_PER_DAY'],
+            'open_delay_seconds': cfg['AUTO_AD_OPEN_DELAY_SECONDS'],
+        },
         'rules': {
             'pick_close_hour': cfg['PICK_CLOSE_HOUR'],
+            'pick_close_minute': cfg['PICK_CLOSE_MINUTE'],
+            'pick_close_time': f"{cfg['PICK_CLOSE_HOUR']:02d}:{cfg['PICK_CLOSE_MINUTE']:02d}",  # HH:MM result time
             'number_range': [settings.PICK_NUMBER_MIN, settings.PICK_NUMBER_MAX],
             'auto_draw': cfg['RESULT_AUTO_ANNOUNCE'],
             'auto_draw_time': auto_at,

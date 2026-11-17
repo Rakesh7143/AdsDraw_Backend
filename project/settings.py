@@ -185,6 +185,9 @@ REST_FRAMEWORK = {
         'pick': '20/min',
         'spin': '10/min',
         'ad_watch': '30/min',
+        'presence': '20/min',
+        'game_play': '20/min',
+        'game_convert': '10/hour',  # app heartbeats once a minute + open/background events
         'withdrawal': '5/hour',
         'referral_write': '10/hour',
         'admin_write': '120/min',
@@ -285,6 +288,7 @@ MIN_SECONDS_BETWEEN_ADS = 30        # server-side guard against scripted ad "wat
 PICK_NUMBER_MIN = 1
 PICK_NUMBER_MAX = 99
 PICK_CLOSE_HOUR = 17                # picking closes at 17:00 (TIME_ZONE)
+PICK_CLOSE_MINUTE = 0               # ...and minute (both editable in Admin › Settings)
 # Results: at RESULT_ANNOUNCE_HOUR:RESULT_ANNOUNCE_MINUTE (default 17:05), if the admin
 # has NOT set a lucky number, a number is drawn fairly (1-99) and announced automatically.
 # If the admin set a number, the automatic job does nothing - the admin announces it.
@@ -292,6 +296,14 @@ RESULT_AUTO_ANNOUNCE = env_bool('RESULT_AUTO_ANNOUNCE', True)
 RESULT_ANNOUNCE_HOUR = int(os.getenv('RESULT_ANNOUNCE_HOUR', PICK_CLOSE_HOUR))
 RESULT_ANNOUNCE_MINUTE = int(os.getenv('RESULT_ANNOUNCE_MINUTE', 5))
 MIN_WITHDRAWAL_AMOUNT = Decimal('300.00')
+
+# Mini games & coins (app/games.py). The server decides every coin; the app only reports play.
+GAME_COINS_PER_BLOCK = 1000                       # coins needed for one conversion
+GAME_RUPEES_PER_BLOCK = Decimal('10.00')          # 1000 coins = Rs 10 into the wallet
+GAME_DAILY_COIN_CAP = int(os.getenv('GAME_DAILY_COIN_CAP', 60))        # max gameplay coins per user per day
+GAME_GOAL_REWARDS_PER_DAY = int(os.getenv('GAME_GOAL_REWARDS_PER_DAY', 1))  # big "goal" rewards per game per day
+GAME_PLAYTIME_BONUS_MINUTES = int(os.getenv('GAME_PLAYTIME_BONUS_MINUTES', 60))
+GAME_PLAYTIME_BONUS_COINS = int(os.getenv('GAME_PLAYTIME_BONUS_COINS', 50))  # once per day, on top of the cap
 
 # Registration / anti-abuse
 # Old one-step /api/auth/register/ endpoint skips email OTP. Keep disabled unless a client still needs it.

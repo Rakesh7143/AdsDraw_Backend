@@ -31,7 +31,7 @@ from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 
 from .cache_keys import CacheKeys
-from .draw_service import DrawError, maybe_auto_announce, publish_result
+from .draw_service import DrawError, maybe_auto_announce, pick_close_time, publish_result
 from .email_service import send_payment_confirmation_email, send_withdrawal_rejection_email
 from .models import *
 from .serializers import *
@@ -581,6 +581,11 @@ def admin_dashboard_api(request):
         'total_winners': total_winners,
         'total_prize_distributed': float(total_prize_distributed),
     }
+    from .presence import live_counts  # local import: presence imports admin_users
+    try:
+        data.update(live_counts())  # active_now, logged_in_users, today_visitors
+    except Exception:
+        logger.exception('live_counts failed')
     return Response(data, status=status.HTTP_200_OK)
 
 
@@ -981,7 +986,15 @@ def admin_payment_requests(request):
             many=True,
             context={'request': request}
         )
-        return paginator.get_paginated_response(serializer.data)
+        data = serializer.data
+        # risk summary for open requests (advisory; full detail at /api/admin/withdrawal/<id>/risk/)
+        from .payout_risk import payout_risk
+        for row, obj in zip(data, result_page):
+            if obj.status in ('pending', 'approved'):
+                r = payout_risk(obj)
+                row['risk'] = {'score': r['score'], 'level': r['level'], 'top': [s['title'] for s in r['signals'] if s['level'] != 'info'][:2],
+                               'signals': len(r['signals'])}
+        return paginator.get_paginated_response(data)
 
     action = request.data.get('action')
     withdrawal_id = parse_int(request.data.get('id'))
@@ -1163,7 +1176,8 @@ def pick_number_status_api(request):
 def is_picking_time_open():
     """Picking is open from midnight until PICK_CLOSE_HOUR (local time)."""
     current_time = timezone.localtime().time()
-    return time(0, 0) <= current_time < time(conf('PICK_CLOSE_HOUR'), 0)
+    from .draw_service import pick_close_time
+    return time(0, 0) <= current_time < pick_close_time()
 
 
 def is_picking_closed(day=None):
@@ -1654,6 +1668,8 @@ def get_today_winners(date, limit=20):
         # FAKE WINNERS
         # =====================================
         fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
+
+        # fake_winners = FakeWinner.objects.all() # don't remove this line, it's just for testing
 
         for fake in fake_winners:
 
@@ -2263,6 +2279,13 @@ def get_recent_winners(request):
             FakeWinner.objects.none()  # generated winners are never shown to users
         )
 
+        # Fake winners
+        # fake_winners = (
+        #     FakeWinner.objects
+        #     .select_related('result')      # don't remove this line, it's just for testing
+        #     .order_by('-created_at')[:10]
+        # )
+
         for f in fake_winners:
             data.append({
                 'user_initials': f.name[:2].upper(),
@@ -2401,6 +2424,14 @@ def daily_winners_by_date_api(request):
     # Fake winners — always included, even when real_qs is empty
     fake_qs = FakeWinner.objects.none()  # generated winners are never shown to users
 
+    # fake_qs = FakeWinner.objects.filter(
+    #             result=result
+    #         ).select_related(                 # Don't remove this line, it's just for testing
+    #             'result'
+    #         ).order_by(               
+    #             '-created_at'
+    #         )
+
     for f in fake_qs:
         winners_data.append({
             'id': f'fake_{f.id}',
@@ -2481,6 +2512,17 @@ def upi_profile_api(request):
         'message': 'UPI details updated successfully.'
     })
     
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, IsSuperUser])
+def withdrawal_risk(request, withdrawal_id):
+    """Full payout risk report (score, level, every signal with linked accounts)."""
+    from .payout_risk import payout_risk
+    w = WithdrawalRequest.objects.select_related('user').filter(pk=withdrawal_id).first()
+    if not w:
+        return Response({'error': 'Withdrawal request not found'}, status=404)
+    return Response({'success': True, 'withdrawal_id': w.id, 'user': {'id': w.user_id, 'username': w.user.username},
+                     'amount': float(w.amount), 'status': w.status, **payout_risk(w)})
+
 # Email sending functions
 
 @api_view(['GET'])
@@ -2584,7 +2626,7 @@ def reject_withdrawal(request, withdrawal_id):
     reason = (request.data.get('reason') or '').strip() or 'Your withdrawal request has been rejected.'
 
     try:
-        withdrawal = reject_withdrawal_request(withdrawal_id)
+        withdrawal = reject_withdrawal_request(withdrawal_id, reason=(request.data.get('reason') or '').strip())
         audit(request, 'payout.reject', withdrawal, f'Rejected payout #{withdrawal.id} ({withdrawal.amount})', reason=request.data.get('reason', ''))
     except ServiceError as exc:
         return service_error_response(exc)
@@ -2842,7 +2884,7 @@ def mark_popup_seen(request):
 def leaderboard_status(request):
     maybe_auto_announce()  # publishes today's result if it is past the auto time
     return Response({
-        "show_leaderboard": timezone.localtime().time() >= time(conf('PICK_CLOSE_HOUR'), 0)
+        "show_leaderboard": timezone.localtime().time() >= pick_close_time()
     })
 
 @api_view(['GET'])
@@ -2867,6 +2909,10 @@ def today_winners_api(request):
 
     # Fake Winners
     fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
+
+    # fake_winners = FakeWinner.objects.filter(
+    #     result=result           # don't remove this line, it's just for testing
+    # ).select_related('result') 
 
     for fake in fake_winners:
         data.append({
@@ -2926,6 +2972,11 @@ def daily_winners_details(request, result_id):
 
     fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
 
+    # fake_winners = FakeWinner.objects.filter(
+    #     result=result                             # don't remove this line, it's just for testing
+    # ).select_related('result')
+
+    
     for fake in fake_winners:
         data.append({
             'name': fake.name,

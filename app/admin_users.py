@@ -69,9 +69,26 @@ def _err(message, status=400, errors=None):
     return Response(body, status=status)
 
 
+ADMIN_ONLY_SELF = 'Admin accounts can only be changed by that admin, from Admins › My account.'
+
+
+def _other_admin(request, user):
+    """True when `user` is an admin account other than the caller (those are off-limits)."""
+    return user.is_superuser and user.pk != request.user.pk
+
+
+def can_unblock(request, user):
+    """A blocked user can be unblocked only by the admin who blocked them (or anyone, if that admin is gone)."""
+    return user.blocked_by_id is None or user.blocked_by_id == request.user.pk
+
+
 def _user_row(u, request):
     wallet = getattr(u, 'wallet', None)
+    blocker = u.blocked_by if u.blocked_by_id else None
     return {
+        'blocked_by': {'id': blocker.id, 'username': blocker.username} if blocker else None,
+        'blocked_at': u.blocked_at.isoformat() if u.blocked_at else None,
+        'can_unblock': can_unblock(request, u),
         'id': u.id,
         'username': u.username,
         'email': u.email,
@@ -150,7 +167,9 @@ def manage_users_api(request):
         user.delete()
         return Response({'success': True, 'message': 'User deleted'})
 
-    qs = User.objects.select_related('wallet').annotate(ref_count=Count('referrals_made', distinct=True))
+    # Admin accounts live in their own section (Admins), never in the users list.
+    qs = (User.objects.filter(is_superuser=False).select_related('wallet', 'blocked_by')
+          .annotate(ref_count=Count('referrals_made', distinct=True)))
 
     search = (request.GET.get('search') or '').strip()
     if search:
@@ -220,12 +239,14 @@ def admin_create_user(request):
 @api_view(['GET', 'PATCH'])
 @permission_classes(ADMIN)
 def admin_user_detail(request, user_id):
-    user = User.objects.select_related('wallet').filter(pk=user_id).first()
+    user = User.objects.select_related('wallet', 'blocked_by').filter(pk=user_id).first()
     if not user:
         return _err('User not found', 404)
 
     if request.method == 'PATCH':
         data = request.data
+        if _other_admin(request, user):
+            return _err(ADMIN_ONLY_SELF, 403)
         clean, errors = _validate_identity(data, instance=user)
         if errors:
             return _err('Please fix the highlighted fields.', errors=errors)
@@ -233,11 +254,18 @@ def admin_user_detail(request, user_id):
             setattr(user, k, v)
 
         if 'is_active' in data:
-            if user.pk == request.user.pk and str(data['is_active']).lower() in ('0', 'false', 'no'):
+            activate = str(data['is_active']).lower() in ('1', 'true', 'yes')
+            if not activate and user.pk == request.user.pk:
                 return _err('You cannot block your own account.', 403)
-            if user.is_superuser and str(data['is_active']).lower() in ('0', 'false', 'no'):
-                return _err('Superusers cannot be blocked here.', 403)
-            user.is_active = str(data['is_active']).lower() in ('1', 'true', 'yes')
+            if not activate and user.is_superuser:
+                return _err('Admin accounts cannot be blocked.', 403)
+            if activate and not user.is_active and not can_unblock(request, user):
+                return _err(f'Only @{user.blocked_by.username}, who blocked this user, can unblock them.', 403)
+            if not activate and user.is_active:
+                user.blocked_by, user.blocked_at = request.user, timezone.now()
+            elif activate:
+                user.blocked_by, user.blocked_at = None, None
+            user.is_active = activate
             if not user.is_active:
                 _logout_everywhere(user)
         if 'is_staff' in data and not user.is_superuser:
@@ -307,6 +335,8 @@ def admin_set_password(request, user_id):
     user = User.objects.filter(pk=user_id).first()
     if not user:
         return _err('User not found', 404)
+    if user.is_superuser:
+        return _err('Admin passwords can only be changed by that admin (Admins › My account, with their current password).', 403)
 
     password = (request.data.get('password') or '').strip()
     generated = not password
@@ -344,6 +374,8 @@ def admin_reset_link(request, user_id):
     user = User.objects.filter(pk=user_id).first()
     if not user:
         return _err('User not found', 404)
+    if user.is_superuser:
+        return _err('Reset links cannot be made for admin accounts. Admins change their own password.', 403)
 
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     token = default_token_generator.make_token(user)
@@ -467,3 +499,93 @@ def admin_referrals_overview(request):
         'joined_today': all_refs.filter(created_at__date=timezone.localdate()).count(),
     }
     return Response({'success': True, 'summary': summary, 'referrers': items[:300]})
+
+
+# ── admins ───────────────────────────────────────────────
+def _admin_row(u, request):
+    from .models import AppVisit
+    from .presence import ACTIVE_WINDOW
+    visit = AppVisit.objects.filter(user=u).order_by('-last_seen').first()
+    online = bool(visit and visit.left_at is None and visit.last_seen >= timezone.now() - ACTIVE_WINDOW)
+    adder = u.admin_added_by if u.admin_added_by_id else None
+    return {
+        'id': u.id,
+        'username': u.username,
+        'name': ' '.join(x for x in (u.first_name, u.last_name) if x) or u.username,
+        'first_name': u.first_name or '',
+        'last_name': u.last_name or '',
+        'email': u.email or '',
+        'phone_number': u.phone_number or '',
+        'profile_pic': _abs(request, u.profile_pic),
+        'is_active': u.is_active,
+        'is_me': u.pk == request.user.pk,
+        'online': online,
+        'date_joined': u.date_joined.isoformat(),
+        'last_login': u.last_login.isoformat() if u.last_login else None,
+        'added_by': {'id': adder.id, 'username': adder.username} if adder else None,
+    }
+
+
+@api_view(['GET', 'POST'])
+@permission_classes(ADMIN)
+def admin_admins(request):
+    """
+    GET  -> every admin account (you first).
+    POST {username, email?, first_name?, last_name?, phone_number?, password, confirm_password}
+         -> adds a new admin. `confirm_password` is the *caller's* password.
+    """
+    if request.method == 'GET':
+        qs = User.objects.filter(is_superuser=True).select_related('admin_added_by').order_by('date_joined')
+        rows = sorted((_admin_row(u, request) for u in qs), key=lambda r: not r['is_me'])
+        return Response({'success': True, 'admins': rows, 'me': request.user.pk})
+
+    data = request.data
+    if not request.user.check_password(data.get('confirm_password') or ''):
+        return _err('Your password is incorrect.', 403, errors={'confirm_password': ['Enter your own current password.']})
+    clean, errors = _validate_identity(data)
+    password = data.get('password') or ''
+    if not password:
+        errors['password'] = ['Set a password for the new admin.']
+    else:
+        try:
+            validate_password(password)
+        except DjangoValidationError as e:
+            errors['password'] = list(e.messages)
+    if errors:
+        return _err('Please fix the highlighted fields.', errors=errors)
+    try:
+        user = create_user_account(clean, raw_password=password)
+    except IntegrityError:
+        return _err('Username, email or mobile number already exists.')
+    user.is_superuser = user.is_staff = True
+    user.admin_added_by = request.user
+    user.save(update_fields=['is_superuser', 'is_staff', 'admin_added_by'])
+    logger.info('Admin %s added admin %s', request.user.username, user.username)
+    audit(request, 'admin.create', user, f'Added admin {user.username}')
+    return Response({'success': True, 'message': 'Admin added.', 'admin': _admin_row(user, request)}, status=201)
+
+
+@api_view(['POST'])
+@permission_classes(ADMIN)
+def admin_change_own_password(request):
+    """POST {current_password, new_password, logout_others?} — an admin changes *their own* password only."""
+    from rest_framework_simplejwt.tokens import RefreshToken
+    user = request.user
+    current = request.data.get('current_password') or ''
+    new = request.data.get('new_password') or ''
+    if not user.check_password(current):
+        return _err('Current password is incorrect.', errors={'current_password': ['Incorrect password.']})
+    if current == new:
+        return _err('Choose a different password.', errors={'new_password': ['Same as the current password.']})
+    try:
+        validate_password(new, user=user)
+    except DjangoValidationError as e:
+        return _err('Password is not strong enough.', errors={'new_password': list(e.messages)})
+    user.set_password(new)
+    user.save(update_fields=['password'])
+    signed_out = request.data.get('logout_others', True) not in (False, 'false', '0')
+    if signed_out:
+        _logout_everywhere(user)
+    audit(request, 'admin.password_change', user, f'{user.username} changed their own password', signed_out_others=signed_out)
+    refresh = RefreshToken.for_user(user)
+    return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
