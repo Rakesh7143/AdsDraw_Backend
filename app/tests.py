@@ -31,6 +31,7 @@ TEST_SETTINGS = dict(
     CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}},
     RESULT_AUTO_ANNOUNCE=False,  # draw automation is tested explicitly with fixed times
     MIN_SECONDS_BETWEEN_ADS=0,
+    RETENTION_AUTORUN=False,  # clean-up runs are tested explicitly
     PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'],
 )
 STRONG_PASSWORD = 'Str0ng!Passw0rd'
@@ -875,6 +876,40 @@ class AdminActivityAndClearTests(BaseTestCase):
     def test_non_admin_forbidden(self):
         self.assertEqual(self.as_user(self.user).get('/api/admin/activity/').status_code, 403)
         self.assertEqual(self.as_user(self.user).post(f'/api/admin/users/{self.user.id}/clear-data/', {}, format='json').status_code, 403)
+        self.assertEqual(self.as_user(self.user).get('/api/admin/activity/users/').status_code, 403)
+
+    def test_date_range_filters_timeline(self):
+        today = timezone.localdate()
+        PickedNumber.objects.filter(user=self.user, watch_date=self.old_day).update(
+            submitted_at=timezone.now() - timedelta(days=3))
+        res = self.api.get(f'/api/admin/activity/?user_id={self.user.id}&type=pick&from={today}&to={today}')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data['items']), 1)
+        self.assertEqual(res.data['type_counts']['pick'], 1)
+        bad = self.api.get(f'/api/admin/activity/?from={today}&to={self.old_day}')
+        self.assertEqual(bad.status_code, 400)
+
+    def test_user_detail_payload(self):
+        today = timezone.localdate()
+        frm = today - timedelta(days=6)
+        res = self.api.get(f'/api/admin/activity/?user_id={self.user.id}&detail=1&from={frm}&to={today}')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['username'], 'active_user')
+        self.assertEqual(len(res.data['series']), 7)
+        self.assertEqual(res.data['range_summary']['ads'], 1)
+        self.assertEqual(res.data['range_summary']['won_amount'], 10.0)
+
+    def test_user_directory_counts_and_filters(self):
+        res = self.api.get('/api/admin/activity/users/?sort=active')
+        self.assertEqual(res.status_code, 200)
+        first = res.data['users'][0]
+        self.assertEqual(first['username'], 'active_user')
+        self.assertEqual(first['counts']['picks'], 2)
+        self.assertEqual(first['counts']['ads'], 1)
+        idle = self.api.get('/api/admin/activity/users/?show=idle')
+        self.assertNotIn('active_user', [u['username'] for u in idle.data['users']])
+        found = self.api.get('/api/admin/activity/users/?search=active_u')
+        self.assertEqual([u['username'] for u in found.data['users']], ['active_user'])
 
 
 class AdminDailyResultsTests(BaseTestCase):
@@ -947,6 +982,21 @@ class SecurityAndTrustTests(BaseTestCase):
         cfg = self.client.get('/api/app-config/').data
         self.assertEqual(cfg['broadcast'], 'Hi')
         self.assertEqual(self.api.put('/api/admin/settings/', {'changes': {}}, format='json').status_code, 403)
+
+    def test_auto_ad_timing_is_admin_editable_and_public(self):
+        ads = self.client.get('/api/app-config/').data['ads']
+        self.assertEqual(ads, {'auto_enabled': True, 'interval_minutes': 60, 'max_per_day': 0, 'open_delay_seconds': 0})
+        too_short = self.admin_api.put('/api/admin/settings/', {'changes': {'AUTO_AD_INTERVAL_MINUTES': 5}}, format='json')
+        self.assertEqual(too_short.status_code, 400)
+        self.assertIn('AUTO_AD_INTERVAL_MINUTES', too_short.data['errors'])
+        ok = self.admin_api.put('/api/admin/settings/', {'changes': {
+            'AUTO_AD_INTERVAL_MINUTES': '30', 'AUTO_AD_MAX_PER_DAY': 6, 'AUTO_AD_OPEN_DELAY_SECONDS': 20, 'AUTO_ADS_ENABLED': False}}, format='json')
+        self.assertEqual(ok.status_code, 200, ok.data)
+        ads = self.client.get('/api/app-config/').data['ads']
+        self.assertEqual(ads, {'auto_enabled': False, 'interval_minutes': 30, 'max_per_day': 6, 'open_delay_seconds': 20})
+        from app.models import AdminAuditLog
+        self.assertIn('AUTO_AD_INTERVAL_MINUTES: 60 → 30', AdminAuditLog.objects.filter(action='settings.update').first().summary)
+        self.assertEqual(self.api.put('/api/admin/settings/', {'changes': {'AUTO_AD_INTERVAL_MINUTES': 15}}, format='json').status_code, 403)
 
     def test_admin_actions_are_audited(self):
         from app.models import AdminAuditLog
@@ -1380,6 +1430,65 @@ class AdminGamesTests(BaseTestCase):
         self.assertEqual([(p['user']['username'], p['score']) for p in d['plays']], [('ann_plays', 900)])
         self.assertEqual(len(self.admin.get('/api/admin/games/plays/?search=ben').data['plays']), 1)
 
+    def test_new_views_admin_only(self):
+        for url in ('/api/admin/games/day/', f'/api/admin/games/players/{self.ann.id}/plays/'):
+            self.assertEqual(self.as_user(self.ann).get(url).status_code, 403, url)
+
+    def test_day_view_lists_todays_players_with_time_and_coins(self):
+        self.play(self.ben, 'hoop-blitz', seconds=600)            # ben now has the most time today
+        d = self.admin.get('/api/admin/games/day/').data
+        self.assertTrue(d['is_today'])
+        self.assertEqual((d['summary']['players'], d['summary']['plays']), (2, 6))
+        self.assertEqual(d['summary']['top_game']['slug'], 'sixer-storm')
+        self.assertEqual(sum(d['hourly']), 6)
+        self.assertEqual([p['username'] for p in d['players']], ['ben_plays', 'ann_plays'])
+        ben, ann = d['players']
+        self.assertEqual((ben['plays'], ben['games'][0]['slug']), (2, 'hoop-blitz'))
+        self.assertGreater(ben['seconds'], ann['seconds'])
+        self.assertEqual((ann['plays'], ann['best_score'], ann['goals_met']), (4, 900, 1))
+        self.assertGreaterEqual(ann['coins'], 30)
+        self.assertIn('phone', ann)
+        self.assertTrue(ann['first_at'] <= ann['last_at'])
+        d = self.admin.get('/api/admin/games/day/?sort=score').data
+        self.assertEqual(d['players'][0]['username'], 'ann_plays')
+        d = self.admin.get('/api/admin/games/day/?search=ann').data
+        self.assertEqual([p['username'] for p in d['players']], ['ann_plays'])
+        self.assertEqual(d['summary']['players'], 2)                 # summary is the whole day, not the search
+
+    def test_day_view_other_day_and_bad_date(self):
+        yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
+        self.GameSession.objects.filter(user=self.ben).update(play_date=yesterday)
+        d = self.admin.get(f'/api/admin/games/day/?date={yesterday}').data
+        self.assertFalse(d['is_today'])
+        self.assertEqual([p['username'] for p in d['players']], ['ben_plays'])
+        self.assertEqual(self.admin.get('/api/admin/games/day/').data['previous']['players'], 1)
+        self.assertEqual(self.admin.get('/api/admin/games/day/?date=17-11-2026').status_code, 400)
+
+    def test_player_plays_date_and_game_filters(self):
+        today = timezone.localdate()
+        old = today - timedelta(days=3)
+        first = self.GameSession.objects.filter(user=self.ann, game='dune-drift-derby').first()
+        self.GameSession.objects.filter(pk=first.pk).update(play_date=old)
+        url = f'/api/admin/games/players/{self.ann.id}/plays/'
+
+        d = self.admin.get(url).data                                 # all time
+        self.assertEqual((d['totals']['plays'], d['totals']['days_active']), (4, 2))
+        self.assertEqual(d['first_played'], old.isoformat())
+        self.assertEqual([x['date'] for x in d['daily']], [today.isoformat(), old.isoformat()])
+        self.assertTrue(all('score' in p and 'coins' in p and 'date' in p for p in d['plays']))
+
+        d = self.admin.get(f'{url}?from={today}&to={today}').data
+        self.assertEqual((d['totals']['plays'], d['totals']['best_score']), (3, 40))
+        self.assertGreaterEqual(d['totals']['coins'], 30)
+        d = self.admin.get(f'{url}?from={old}&to={old}').data
+        self.assertEqual([p['score'] for p in d['plays']], [900])
+        d = self.admin.get(f'{url}?game=sixer-storm').data
+        self.assertEqual((d['totals']['plays'], d['games'][0]['slug']), (3, 'sixer-storm'))
+
+        self.assertEqual(self.admin.get(f'{url}?from={today}&to={old}').status_code, 400)
+        self.assertEqual(self.admin.get(f'{url}?from=yesterday').status_code, 400)
+        self.assertEqual(self.admin.get('/api/admin/games/players/999999/plays/').status_code, 404)
+
     def test_conversion_history(self):
         self.assertEqual(self.admin.get('/api/admin/games/conversions/').data['count'], 0)
         self.GameWallet.objects.filter(user=self.ben).update(coins=2100)
@@ -1484,3 +1593,425 @@ class PicksExportTests(BaseTestCase):
     def test_empty_range_still_downloads(self):
         resp = self.download(timezone.localdate(), timezone.localdate())
         self.assertEqual(resp.status_code, 200)
+
+
+class AdminAccountsAndBlockOwnershipTests(BaseTestCase):
+    """Admins section, admin-only-self rules, block ownership and the user actions (edit/password/block/clear/delete)."""
+
+    def setUp(self):
+        super().setUp()
+        self.boss = CustomUser.objects.create_superuser(username='boss', email='boss@example.com', password=STRONG_PASSWORD)
+        self.other = CustomUser.objects.create_superuser(username='other_admin', email='oa@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.boss)
+        self.api2 = self.as_user(self.other)
+        self.user = make_user('plain_user', email='pu@example.com')
+
+    # ── lists ──
+    def test_admins_hidden_from_users_and_activity(self):
+        names = [u['username'] for u in self.api.get('/api/admin/users/').data]
+        self.assertIn('plain_user', names)
+        self.assertNotIn('boss', names)
+        self.assertNotIn('other_admin', names)
+        directory = [u['username'] for u in self.api.get('/api/admin/activity/users/').data['users']]
+        self.assertEqual(directory, ['plain_user'])
+        feed_users = {e['user']['username'] for e in self.api.get('/api/admin/activity/').data['items']}
+        self.assertNotIn('boss', feed_users)
+
+    def test_admins_list_puts_me_first(self):
+        res = self.api2.get('/api/admin/admins/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['admins'][0]['username'], 'other_admin')
+        self.assertTrue(res.data['admins'][0]['is_me'])
+        self.assertEqual({a['username'] for a in res.data['admins']}, {'boss', 'other_admin'})
+
+    # ── adding admins ──
+    def test_add_admin_requires_own_password(self):
+        body = {'username': 'new_admin', 'password': 'An0ther!Pass', 'confirm_password': 'wrong'}
+        self.assertEqual(self.api.post('/api/admin/admins/', body, format='json').status_code, 403)
+        body['confirm_password'] = STRONG_PASSWORD
+        res = self.api.post('/api/admin/admins/', body, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        new = CustomUser.objects.get(username='new_admin')
+        self.assertTrue(new.is_superuser and new.is_staff)
+        self.assertEqual(new.admin_added_by, self.boss)
+        self.assertTrue(Wallet.objects.filter(user=new).exists())
+        self.assertEqual(self.as_user(self.user).post('/api/admin/admins/', body, format='json').status_code, 403)
+
+    # ── admin passwords: only the admin themself ──
+    def test_cannot_touch_other_admin(self):
+        oid = self.other.id
+        self.assertEqual(self.api.post(f'/api/admin/users/{oid}/set-password/', {'password': 'Hack3d!Pass'}, format='json').status_code, 403)
+        self.assertEqual(self.api.post(f'/api/admin/users/{oid}/reset-link/', {}, format='json').status_code, 403)
+        self.assertEqual(self.api.patch(f'/api/admin/users/{oid}/', {'email': 'mine@example.com'}, format='json').status_code, 403)
+        self.assertEqual(self.api.patch(f'/api/admin/users/{oid}/', {'is_active': False}, format='json').status_code, 403)
+        self.assertEqual(self.api.post(f'/api/admin/users/{oid}/clear-data/', {'types': ['spins'], 'confirm': 'other_admin'}, format='json').status_code, 403)
+        self.assertEqual(self.api.delete('/api/admin/users/', {'user_id': oid}, format='json').status_code, 403)
+        self.other.refresh_from_db()
+        self.assertTrue(self.other.check_password(STRONG_PASSWORD))
+        self.assertEqual(self.other.email, 'oa@example.com')
+
+    def test_admin_changes_only_own_password_with_current(self):
+        # the generic set-password tool refuses admins, even yourself
+        self.assertEqual(self.api.post(f'/api/admin/users/{self.boss.id}/set-password/', {}, format='json').status_code, 403)
+        bad = self.api.post('/api/admin/admins/me/password/', {'current_password': 'nope', 'new_password': 'N3w!Passw0rd'}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        ok = self.api.post('/api/admin/admins/me/password/', {'current_password': STRONG_PASSWORD, 'new_password': 'N3w!Passw0rd'}, format='json')
+        self.assertEqual(ok.status_code, 200, ok.data)
+        self.assertIn('access', ok.data)
+        self.boss.refresh_from_db()
+        self.assertTrue(self.boss.check_password('N3w!Passw0rd'))
+        self.other.refresh_from_db()
+        self.assertTrue(self.other.check_password(STRONG_PASSWORD))
+
+    # ── block ownership ──
+    def test_only_blocking_admin_can_unblock(self):
+        url = f'/api/admin/users/{self.user.id}/'
+        res = self.api.patch(url, {'is_active': False}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['blocked_by']['username'], 'boss')
+        self.assertFalse(self.api2.get(url).data['user']['can_unblock'])
+        denied = self.api2.patch(url, {'is_active': True}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn('@boss', denied.data['error'])
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+        ok = self.api.patch(url, {'is_active': True}, format='json')
+        self.assertEqual(ok.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+        self.assertIsNone(self.user.blocked_by)
+
+    def test_block_from_deleted_admin_can_be_lifted_by_anyone(self):
+        self.api.patch(f'/api/admin/users/{self.user.id}/', {'is_active': False}, format='json')
+        self.boss.delete()
+        self.assertEqual(self.api2.patch(f'/api/admin/users/{self.user.id}/', {'is_active': True}, format='json').status_code, 200)
+
+    # ── the regular user actions still work ──
+    def test_user_actions_edit_password_clear_delete(self):
+        uid = self.user.id
+        edit = self.api.patch(f'/api/admin/users/{uid}/', {'first_name': 'Plain', 'phone_number': '9876543210'}, format='json')
+        self.assertEqual(edit.status_code, 200, edit.data)
+        self.assertEqual(edit.data['user']['first_name'], 'Plain')
+        pw = self.api.post(f'/api/admin/users/{uid}/set-password/', {}, format='json')
+        self.assertEqual(pw.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(pw.data['temporary_password']))
+        link = self.api.post(f'/api/admin/users/{uid}/reset-link/', {}, format='json')
+        self.assertEqual(link.status_code, 200)
+        AdWatch.objects.create(user=self.user, watch_date=timezone.localdate(), is_completed=True)
+        clear = self.api.post(f'/api/admin/users/{uid}/clear-data/', {'types': ['ad_watches'], 'confirm': 'plain_user'}, format='json')
+        self.assertEqual(clear.status_code, 200)
+        self.assertEqual(AdWatch.objects.filter(user=self.user).count(), 0)
+        gone = self.api.delete('/api/admin/users/', {'user_id': uid}, format='json')
+        self.assertEqual(gone.status_code, 200)
+        self.assertFalse(CustomUser.objects.filter(pk=uid).exists())
+
+
+class DrawTimingSettingsTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = CustomUser.objects.create_superuser(username='timer_admin', email='ta@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.admin)
+
+    def test_result_time_with_minutes_controls_picking(self):
+        from app.draw_service import picking_open
+        res = self.api.put('/api/admin/settings/', {'changes': {
+            'PICK_CLOSE_HOUR': 15, 'PICK_CLOSE_MINUTE': 30, 'RESULT_ANNOUNCE_HOUR': 15, 'RESULT_ANNOUNCE_MINUTE': 40}}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        tz = timezone.get_current_timezone()
+        day = timezone.localdate()
+        from datetime import datetime as dt, time as t
+        self.assertTrue(picking_open(timezone.make_aware(dt.combine(day, t(15, 29)), tz)))
+        self.assertFalse(picking_open(timezone.make_aware(dt.combine(day, t(15, 30)), tz)))
+        cfg = self.client.get('/api/app-config/').data['rules']
+        self.assertEqual(cfg['pick_close_time'], '15:30')
+        self.assertEqual(cfg['auto_draw_time'], '15:40')
+
+    def test_auto_draw_cannot_be_before_result_time(self):
+        res = self.api.put('/api/admin/settings/', {'changes': {
+            'PICK_CLOSE_HOUR': 18, 'PICK_CLOSE_MINUTE': 0, 'RESULT_ANNOUNCE_HOUR': 17, 'RESULT_ANNOUNCE_MINUTE': 5}}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('RESULT_ANNOUNCE_HOUR', res.data['errors'])
+
+
+class DashboardEventTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = CustomUser.objects.create_superuser(username='ev_admin', email='ev@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.admin)
+        self.user = make_user('ev_user', email='evu@example.com')
+
+    def _png(self):
+        import io as _io
+        from PIL import Image as _Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        buf = _io.BytesIO()
+        _Image.new('RGBA', (300, 300), (255, 0, 0, 128)).save(buf, format='PNG')
+        return SimpleUploadedFile('logo.png', buf.getvalue(), content_type='image/png')
+
+    def _create(self, **over):
+        now = timezone.now()
+        data = {'title': 'Diwali Bonanza', 'subtitle': 'Double coins all week', 'theme': 'sunset', 'effect': 'confetti',
+                'cta_label': 'Play now', 'cta_target': 'games',
+                'start_at': (now - timedelta(hours=1)).isoformat(), 'end_at': (now + timedelta(days=2)).isoformat()}
+        data.update(over)
+        return self.api.post('/api/admin/events/', data, format='multipart')
+
+    def test_create_with_image_and_user_sees_live_event(self):
+        res = self._create(image=self._png())
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['event']['status'], 'live')
+        self.assertTrue(res.data['event']['image'].endswith('.png'))  # transparency kept
+        live = self.as_user(self.user).get('/api/events/')
+        self.assertEqual([e['title'] for e in live.data['events']], ['Diwali Bonanza'])
+        from app.models import DashboardEvent
+        DashboardEvent.objects.get().image.delete(save=False)
+
+    def test_scheduled_paused_and_ended_events_are_hidden_from_users(self):
+        now = timezone.now()
+        self._create(title='Later', start_at=(now + timedelta(days=1)).isoformat(), end_at=(now + timedelta(days=2)).isoformat())
+        self._create(title='Paused', is_active='false')
+        from app.models import DashboardEvent
+        DashboardEvent.objects.create(title='Old', start_at=now - timedelta(days=3), end_at=now - timedelta(days=1))
+        self.assertEqual(self.as_user(self.user).get('/api/events/').data['events'], [])
+        counts = self.api.get('/api/admin/events/').data['counts']
+        self.assertEqual(counts, {'live': 0, 'scheduled': 1, 'paused': 1, 'ended': 1})
+
+    def test_validation_and_edit_and_delete(self):
+        now = timezone.now()
+        bad = self._create(title='', end_at=(now - timedelta(days=5)).isoformat())
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn('title', bad.data['errors'])
+        self.assertIn('end_at', bad.data['errors'])
+        eid = self._create().data['event']['id']
+        upd = self.api.patch(f'/api/admin/events/{eid}/', {'is_active': 'false', 'title': 'Renamed'}, format='multipart')
+        self.assertEqual(upd.status_code, 200, upd.data)
+        self.assertEqual(upd.data['event']['status'], 'paused')
+        self.assertEqual(self.api.delete(f'/api/admin/events/{eid}/').status_code, 200)
+        self.assertEqual(self.as_user(self.user).post('/api/admin/events/', {}, format='multipart').status_code, 403)
+
+
+class RetentionResetAndDynamicSettingsTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = CustomUser.objects.create_superuser(username='ret_admin', email='ra@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.admin)
+        self.user = make_user('ret_user', email='ru@example.com')
+
+    def _age(self, model, field, obj, days):
+        model.objects.filter(pk=obj.pk).update(**{field: timezone.now() - timedelta(days=days)})
+
+    def test_old_history_removed_payments_and_transactions_kept(self):
+        from app.models import CoinLedger, GameSession, LoginEvent
+        from app.retention import run_retention
+        old_game = GameSession.objects.create(user=self.user, game='hoop-blitz')
+        new_game = GameSession.objects.create(user=self.user, game='hoop-blitz')
+        self._age(GameSession, 'started_at', old_game, 40)
+        pickup = CoinLedger.objects.create(user=self.user, amount=10, kind='pickup')
+        convert = CoinLedger.objects.create(user=self.user, amount=-1000, kind='convert')
+        self._age(CoinLedger, 'created_at', pickup, 40)
+        self._age(CoinLedger, 'created_at', convert, 40)
+        login = LoginEvent.objects.create(user=self.user)
+        self._age(LoginEvent, 'created_at', login, 40)
+        ad = AdWatch.objects.create(user=self.user, watch_date=timezone.localdate(), is_completed=True)
+        self._age(AdWatch, 'watched_at', ad, 40)
+        wr = WithdrawalRequest.objects.create(user=self.user, amount=Decimal('300'), status='paid')
+        WithdrawalRequest.objects.filter(pk=wr.pk).update(created_at=timezone.now() - timedelta(days=90))
+        old_day = timezone.localdate() - timedelta(days=60)
+        PickedNumber.objects.create(user=self.user, picked_number=4, watch_date=old_day)  # picks are OFF by default
+
+        run = run_retention('manual', by='test')
+        self.assertEqual(run.status, 'done')
+        self.assertEqual(run.deleted['games'], 1)
+        self.assertFalse(GameSession.objects.filter(pk=old_game.pk).exists())
+        self.assertTrue(GameSession.objects.filter(pk=new_game.pk).exists())
+        self.assertFalse(CoinLedger.objects.filter(pk=pickup.pk).exists())
+        self.assertTrue(CoinLedger.objects.filter(pk=convert.pk).exists())   # transaction kept
+        self.assertFalse(LoginEvent.objects.filter(pk=login.pk).exists())
+        self.assertFalse(AdWatch.objects.filter(pk=ad.pk).exists())
+        self.assertTrue(WithdrawalRequest.objects.filter(pk=wr.pk).exists())  # payment kept
+        self.assertTrue(PickedNumber.objects.filter(user=self.user, watch_date=old_day).exists())
+
+    def test_admin_retention_preview_settings_and_run(self):
+        from app.models import LoginEvent
+        login = LoginEvent.objects.create(user=self.user)
+        self._age(LoginEvent, 'created_at', login, 20)
+        prev = self.api.get('/api/admin/retention/?days=10').data
+        self.assertEqual(next(c for c in prev['categories'] if c['key'] == 'logins')['count'], 1)
+        self.assertEqual(next(c for c in self.api.get('/api/admin/retention/').data['categories'] if c['key'] == 'logins')['count'], 0)
+        bad = self.api.put('/api/admin/settings/', {'changes': {'DATA_RETENTION_CATEGORIES': 'logins,bogus'}}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        ok = self.api.put('/api/admin/settings/', {'changes': {'DATA_RETENTION_DAYS': 10, 'DATA_RETENTION_CATEGORIES': ['logins']}}, format='json')
+        self.assertEqual(ok.status_code, 200, ok.data)
+        res = self.api.post('/api/admin/retention/', {}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['deleted'], {'logins': 1})
+        self.assertEqual(self.as_user(self.user).post('/api/admin/retention/', {}, format='json').status_code, 403)
+
+    def test_auto_run_once_per_day(self):
+        from app.models import RetentionRun
+        from app.retention import maybe_run_retention
+        with self.settings(RETENTION_AUTORUN=True), mock.patch('app.retention.RUN_AFTER_HOUR', 0):
+            self.assertTrue(maybe_run_retention(background=False))
+            self.assertFalse(maybe_run_retention(background=False))
+        self.assertEqual(RetentionRun.objects.filter(trigger='auto').count(), 1)
+
+    def test_reset_all_settings(self):
+        from app.security import conf
+        self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COIN_CAP': 150, 'MAINTENANCE_MODE': True, 'APP_VERSION_NAME': '2.0.0'}}, format='json')
+        listed = {c['key'] for c in self.api.get('/api/admin/settings/reset/').data['customized']}
+        self.assertEqual(listed, {'GAME_DAILY_COIN_CAP', 'MAINTENANCE_MODE', 'APP_VERSION_NAME'})
+        self.assertEqual(self.api.post('/api/admin/settings/reset/', {'confirm': 'nope'}, format='json').status_code, 400)
+        res = self.api.post('/api/admin/settings/reset/', {'confirm': 'RESET'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(set(res.data['reset']), listed)
+        self.assertEqual(conf('GAME_DAILY_COIN_CAP'), 60)
+        self.assertFalse(conf('MAINTENANCE_MODE'))
+        self.assertEqual(self.api.get('/api/admin/settings/reset/').data['customized'], [])
+
+    def test_dynamic_coin_cap_and_app_version(self):
+        from app.games import _today_stats
+        self.assertEqual(_today_stats(self.user)['cap'], 60)
+        self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COIN_CAP': 120, 'APP_VERSION_NAME': '1.0.9'}}, format='json')
+        self.assertEqual(_today_stats(self.user)['cap'], 120)
+        self.assertEqual(self.client.get('/api/app-config/').data['app_version'], '1.0.9')
+
+
+class NotificationsRiskAnalyticsTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = CustomUser.objects.create_superuser(username='n_admin', email='na@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.admin)
+        self.u1 = make_user('n_user1', email='n1@example.com')
+        self.u2 = make_user('n_user2', email='n2@example.com')
+
+    # ── notifications ──
+    def test_broadcast_inbox_read_flow(self):
+        res = self.api.post('/api/admin/notifications/', {'title': 'Big weekend', 'body': 'Double coins!', 'audience': 'all', 'target': 'games'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['recipients'], 2)  # admins excluded
+        c1 = self.as_user(self.u1)
+        inbox = c1.get('/api/notifications/').data
+        self.assertEqual(inbox['unread_count'], 1)
+        self.assertEqual(inbox['items'][0]['title'], 'Big weekend')
+        nid = inbox['items'][0]['id']
+        self.assertEqual(c1.post('/api/notifications/read/', {'ids': [nid]}, format='json').data['unread_count'], 0)
+        self.assertEqual(self.as_user(self.u2).get('/api/notifications/unread-count/').data['unread_count'], 1)
+        hist = self.api.get('/api/admin/notifications/').data['history'][0]
+        self.assertEqual((hist['recipients'], hist['read']), (2, 1))
+
+    def test_segment_send_only_reaches_that_audience(self):
+        res = self.api.post('/api/admin/notifications/', {'title': 'Hi', 'audience': 'users', 'usernames': 'n_user2'}, format='json')
+        self.assertEqual(res.data['recipients'], 1)
+        self.assertEqual(self.as_user(self.u1).get('/api/notifications/').data['items'], [])
+        self.assertEqual(len(self.as_user(self.u2).get('/api/notifications/').data['items']), 1)
+        bad = self.api.post('/api/admin/notifications/', {'title': '', 'audience': 'nope'}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.as_user(self.u1).post('/api/admin/notifications/', {'title': 'x'}, format='json').status_code, 403)
+
+    def test_payout_paid_creates_user_notice(self):
+        from app.services import approve_withdrawal, mark_withdrawal_paid
+        Wallet.objects.filter(user=self.u1).update(available_balance=Decimal('500'), total_earned=Decimal('500'))
+        w = WithdrawalRequest.objects.create(user=self.u1, amount=Decimal('300'), status='pending')
+        with self.captureOnCommitCallbacks(execute=True):
+            mark_withdrawal_paid(w.id, self.admin)
+        titles = [i['title'] for i in self.as_user(self.u1).get('/api/notifications/').data['items']]
+        self.assertEqual(titles, ['Money sent! 🎉'])  # no separate "approved" when paid directly
+        w2 = WithdrawalRequest.objects.create(user=self.u1, amount=Decimal('100'), status='pending')
+        with self.captureOnCommitCallbacks(execute=True):
+            approve_withdrawal(w2.id, self.admin)
+        self.assertEqual(self.as_user(self.u1).get('/api/notifications/').data['items'][0]['title'], 'Withdrawal approved')
+
+    def test_result_announcement_notifies_everyone_and_winner(self):
+        from app.draw_service import _notify_result
+        day = timezone.localdate() - timedelta(days=1)
+        result = Result.objects.create(date=day, winning_number=7, prize_pool=Decimal('100'), status='announced')
+        Winner.objects.create(user=self.u1, result=result, winning_number=7, prize_amount=Decimal('50'), credited=True)
+        with self.captureOnCommitCallbacks(execute=True):
+            _notify_result(result, day)
+        t1 = [i['title'] for i in self.as_user(self.u1).get('/api/notifications/').data['items']]
+        t2 = [i['title'] for i in self.as_user(self.u2).get('/api/notifications/').data['items']]
+        self.assertIn('You won! 🏆', t1)
+        self.assertIn('Result is out: #7', t1)
+        self.assertEqual(t2, ['Result is out: #7'])
+
+    # ── payout risk ──
+    def test_risk_flags_shared_upi_and_new_account(self):
+        Wallet.objects.filter(user=self.u1).update(upi_id='same@upi', total_earned=Decimal('400'))
+        Wallet.objects.filter(user=self.u2).update(upi_id='SAME@upi')
+        w = WithdrawalRequest.objects.create(user=self.u1, amount=Decimal('300'), status='pending')
+        res = self.api.get(f'/api/admin/withdrawal/{w.id}/risk/')
+        self.assertEqual(res.status_code, 200)
+        keys = {s['key'] for s in res.data['signals']}
+        self.assertTrue({'shared_upi', 'new_account'} <= keys, keys)
+        self.assertEqual(res.data['level'], 'high')
+        self.assertEqual(res.data['signals'][0]['users'][0]['username'], 'n_user2')
+        listed = self.api.get('/api/admin/payment-requests/?status=pending').data['results'][0]
+        self.assertEqual(listed['risk']['level'], 'high')
+
+    def test_risk_low_for_established_clean_account(self):
+        CustomUser.objects.filter(pk=self.u1.pk).update(date_joined=timezone.now() - timedelta(days=90))
+        Wallet.objects.filter(user=self.u1).update(upi_id='clean@upi', total_earned=Decimal('900'))
+        old = WithdrawalRequest.objects.create(user=self.u1, amount=Decimal('300'), status='paid')
+        AdWatch.objects.create(user=self.u1, watch_date=timezone.localdate(), is_completed=True)
+        w = WithdrawalRequest.objects.create(user=self.u1, amount=Decimal('300'), status='pending')
+        self.u1.refresh_from_db()
+        res = self.api.get(f'/api/admin/withdrawal/{w.id}/risk/')
+        self.assertEqual(res.data['level'], 'low', res.data['signals'])
+        self.assertIsNotNone(old)
+
+    # ── analytics ──
+    def test_analytics_shape_and_admin_only(self):
+        AdWatch.objects.create(user=self.u1, watch_date=timezone.localdate(), is_completed=True)
+        res = self.api.get('/api/admin/analytics/?days=7')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data['series']), 7)
+        self.assertEqual(res.data['kpis']['ads'], 1)
+        self.assertEqual(res.data['audience']['total_users'], 2)
+        self.assertEqual(len(res.data['hours']), 24)
+        self.assertEqual(res.data['funnel'][0]['users'], 2)
+        self.assertEqual(self.as_user(self.u1).get('/api/admin/analytics/').status_code, 403)
+
+
+class AdminWinnersTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = CustomUser.objects.create_superuser(username='w_admin', email='wa@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.admin)
+        self.a = make_user('alpha', email='al@example.com')
+        self.b = make_user('bravo', email='br@example.com')
+        today = timezone.localdate()
+        self.d1, self.d2, self.d3 = today - timedelta(days=40), today - timedelta(days=5), today - timedelta(days=1)
+        r1 = Result.objects.create(date=self.d1, winning_number=7, prize_pool=Decimal('100'), status='announced', total_winners=1)
+        r2 = Result.objects.create(date=self.d2, winning_number=9, prize_pool=Decimal('200'), status='announced', total_winners=2)
+        Result.objects.create(date=self.d3, winning_number=3, prize_pool=Decimal('50'), status='announced', total_winners=0)
+        Winner.objects.create(user=self.a, result=r1, winning_number=7, prize_amount=Decimal('100'), credited=True)
+        Winner.objects.create(user=self.a, result=r2, winning_number=9, prize_amount=Decimal('100'), credited=True)
+        Winner.objects.create(user=self.b, result=r2, winning_number=9, prize_amount=Decimal('100'), credited=False)
+
+    def test_all_time_summary_and_list(self):
+        d = self.api.get('/api/admin/winners/').data
+        s = d['summary']
+        self.assertEqual((s['winners'], s['unique_winners'], s['total_prize']), (3, 2, 300.0))
+        self.assertEqual((s['draws_with_winners'], s['draws_announced'], s['draws_without_winners']), (2, 3, 1))
+        self.assertEqual((s['pending'], s['pending_amount']), (1, 100.0))
+        self.assertEqual(d['items'][0]['date'], self.d2.isoformat())  # newest first
+        alpha = next(i for i in d['items'] if i['username'] == 'alpha')
+        self.assertEqual(alpha['total_wins'], 2)
+
+    def test_date_range_and_filters(self):
+        frm = (timezone.localdate() - timedelta(days=7)).isoformat()
+        d = self.api.get(f'/api/admin/winners/?from={frm}&to={timezone.localdate().isoformat()}').data
+        self.assertEqual(d['summary']['winners'], 2)
+        self.assertEqual(self.api.get('/api/admin/winners/?status=pending').data['summary']['winners'], 1)
+        self.assertEqual(self.api.get('/api/admin/winners/?number=7').data['summary']['winners'], 1)
+        self.assertEqual(self.api.get('/api/admin/winners/?repeat=1').data['summary']['unique_winners'], 1)
+        self.assertEqual(self.api.get('/api/admin/winners/?search=brav').data['items'][0]['username'], 'bravo')
+        self.assertEqual(self.api.get('/api/admin/winners/?min_prize=50&max_prize=10').status_code, 400)
+
+    def test_draws_and_top_views(self):
+        draws = self.api.get('/api/admin/winners/?view=draws').data['items']
+        self.assertEqual([(x['winning_number'], x['winners'], x['pending']) for x in draws], [(9, 2, 1), (7, 1, 0)])
+        top = self.api.get('/api/admin/winners/?view=top').data['items']
+        self.assertEqual((top[0]['username'], top[0]['wins'], top[0]['total']), ('alpha', 2, 200.0))
+        self.assertEqual(self.as_user(self.a).get('/api/admin/winners/').status_code, 403)

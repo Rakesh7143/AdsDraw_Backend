@@ -6,18 +6,23 @@ from .account_api import (
     winners_day,
 )
 from .admin_activity import (
-    admin_activity, admin_audit_log, admin_cleanup, admin_clear_user_data, admin_daily_results, admin_draw_status,
+    admin_activity, admin_activity_users, admin_audit_log, admin_retention, admin_settings_reset, admin_cleanup, admin_clear_user_data, admin_daily_results, admin_draw_status,
     admin_settings,
 )
 from .admin_users import (
-    admin_create_user, admin_referrals_overview, admin_reset_link, admin_set_password,
+    admin_admins, admin_change_own_password, admin_create_user, admin_referrals_overview, admin_reset_link, admin_set_password,
     admin_user_detail, manage_users_api, password_reset_page,
 )
 from .presence import admin_live_users, presence_ping
+from .notifications import admin_notifications, mark_read, my_notifications, my_unread_count
+from .analytics import admin_analytics
+from .admin_winners import admin_winners
+from .events import admin_event_detail, admin_events, user_events
 from .picks_export import admin_picks_export, admin_picks_export_link
 from .games import game_convert, game_finish, game_start, games_history, games_history_clear, games_home
 from .games_admin import (
-    admin_games_conversions, admin_games_overview, admin_games_player, admin_games_players, admin_games_plays,
+    admin_games_conversions, admin_games_day, admin_games_overview, admin_games_player, admin_games_player_plays,
+    admin_games_players, admin_games_plays,
 )
 
 urlpatterns  = [
@@ -51,6 +56,7 @@ urlpatterns  = [
     path('api/winners/by-date/', daily_winners_by_date_api, name='daily_winners_by_date'),
     path('api/profile/upi/', upi_profile_api, name='upi_profile_api'),
     path('api/admin/withdrawal/<int:withdrawal_id>/', get_withdrawal_detail, name='withdrawal_detail'),
+    path('api/admin/withdrawal/<int:withdrawal_id>/risk/', withdrawal_risk, name='withdrawal_risk'),
     path('api/admin/withdrawal/<int:withdrawal_id>/upload-proof/', upload_payment_proof, name='upload_payment_proof'),
     path('api/admin/withdrawal/<int:withdrawal_id>/reject/', reject_withdrawal, name='reject_withdrawal'),
     path('api/spin/', spin_wheel, name='spin_wheel'),
@@ -68,19 +74,33 @@ urlpatterns  = [
     #admin urls
     path('api/admin/dashboard/', admin_dashboard_api, name='admin_dashboard_api'),
     path('api/admin/users/', manage_users_api, name='manage_users_api'),
+    path('api/admin/admins/', admin_admins, name='admin_admins'),
+    path('api/admin/admins/me/password/', admin_change_own_password, name='admin_change_own_password'),
     path('api/admin/users/create/', admin_create_user, name='admin_create_user'),
     path('api/admin/users/<int:user_id>/', admin_user_detail, name='admin_user_detail'),
     path('api/admin/users/<int:user_id>/set-password/', admin_set_password, name='admin_set_password'),
     path('api/admin/users/<int:user_id>/reset-link/', admin_reset_link, name='admin_reset_link'),
     path('api/admin/referrals/', admin_referrals_overview, name='admin_referrals_overview'),
     path('api/admin/activity/', admin_activity, name='admin_activity'),
+    path('api/admin/activity/users/', admin_activity_users, name='admin_activity_users'),
     path('api/admin/users/<int:user_id>/clear-data/', admin_clear_user_data, name='admin_clear_user_data'),
     path('api/admin/cleanup/', admin_cleanup, name='admin_cleanup'),
     path('api/admin/draw-status/', admin_draw_status, name='admin_draw_status'),
     path('api/admin/results/', admin_daily_results, name='admin_daily_results'),
     path('api/admin/settings/', admin_settings, name='admin_settings'),
+    path('api/admin/settings/reset/', admin_settings_reset, name='admin_settings_reset'),
+    path('api/admin/retention/', admin_retention, name='admin_retention'),
     path('api/admin/audit-log/', admin_audit_log, name='admin_audit_log'),
     path('api/admin/live-users/', admin_live_users, name='admin_live_users'),
+    path('api/admin/events/', admin_events, name='admin_events'),
+    path('api/admin/events/<int:event_id>/', admin_event_detail, name='admin_event_detail'),
+    path('api/events/', user_events, name='user_events'),
+    path('api/notifications/', my_notifications, name='my_notifications'),
+    path('api/notifications/unread-count/', my_unread_count, name='my_unread_count'),
+    path('api/notifications/read/', mark_read, name='notifications_mark_read'),
+    path('api/admin/notifications/', admin_notifications, name='admin_notifications'),
+    path('api/admin/analytics/', admin_analytics, name='admin_analytics'),
+    path('api/admin/winners/', admin_winners, name='admin_winners'),
     path('api/presence/ping/', presence_ping, name='presence_ping'),
     # mini games & coins
     path('api/games/', games_home, name='games_home'),
@@ -92,7 +112,9 @@ urlpatterns  = [
     # admin: mini games (read-only)
     path('api/admin/games/', admin_games_overview, name='admin_games_overview'),
     path('api/admin/games/players/', admin_games_players, name='admin_games_players'),
+    path('api/admin/games/day/', admin_games_day, name='admin_games_day'),
     path('api/admin/games/players/<int:user_id>/', admin_games_player, name='admin_games_player'),
+    path('api/admin/games/players/<int:user_id>/plays/', admin_games_player_plays, name='admin_games_player_plays'),
     path('api/admin/games/plays/', admin_games_plays, name='admin_games_plays'),
     path('api/admin/games/conversions/', admin_games_conversions, name='admin_games_conversions'),
     # account & trust

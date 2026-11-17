@@ -32,6 +32,7 @@ from rest_framework.response import Response
 from .cache_keys import CacheKeys
 from .models import CoinLedger, GameProgress, GameSession, GameWallet
 from .services import credit_wallet
+from .security import conf
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +73,10 @@ def _today_stats(user, today=None):
     seconds = GameSession.objects.filter(user=user, play_date=today, status='finished').aggregate(t=Sum('duration'))['t'] or 0
     return {
         'earned': earned,
-        'cap': settings.GAME_DAILY_COIN_CAP,
+        'cap': conf('GAME_DAILY_COIN_CAP'),
         'seconds_played': seconds,
-        'bonus_minutes': settings.GAME_PLAYTIME_BONUS_MINUTES,
-        'bonus_coins': settings.GAME_PLAYTIME_BONUS_COINS,
+        'bonus_minutes': conf('GAME_PLAYTIME_BONUS_MINUTES'),
+        'bonus_coins': conf('GAME_PLAYTIME_BONUS_COINS'),
         'bonus_claimed': ledger.filter(kind='playtime').exists(),
     }
 
@@ -117,7 +118,7 @@ def games_home(request):
             'name': g['name'],
             'goal': g['goal'],
             'goal_coins': list(g['goal_coins']),
-            'goal_reward_left_today': max(0, settings.GAME_GOAL_REWARDS_PER_DAY - big_today.get(slug, 0)),
+            'goal_reward_left_today': max(0, conf('GAME_GOAL_REWARDS_PER_DAY') - big_today.get(slug, 0)),
             'maps': g.get('maps', []),
             'best_score': p.best_score if p else 0,
             'last_score': p.last_score if p else 0,
@@ -270,7 +271,7 @@ def game_start(request, slug):
         plan = _coin_plan(stats['cap'] - stats['earned'])
         session = GameSession.objects.create(user=user, game=slug, stage=progress.stage, plan=plan, play_date=today)
 
-    big_left = max(0, settings.GAME_GOAL_REWARDS_PER_DAY - _goal_rewards_today(user, slug, today))
+    big_left = max(0, conf('GAME_GOAL_REWARDS_PER_DAY') - _goal_rewards_today(user, slug, today))
     if session.stage < progress.best_stage:
         big_left = 0  # full reward only at your highest stage
     return Response({
@@ -327,7 +328,7 @@ def game_finish(request, session_id):
         goal_coins, goal_note = 0, ''
         if goal_met:
             frontier = session.stage >= progress.best_stage
-            if frontier and _goal_rewards_today(user, session.game, today) < settings.GAME_GOAL_REWARDS_PER_DAY:
+            if frontier and _goal_rewards_today(user, session.game, today) < conf('GAME_GOAL_REWARDS_PER_DAY'):
                 goal_coins, goal_note = random.randint(*game['goal_coins']), 'big'
             else:
                 goal_coins, goal_note = random.randint(1, 3), 'small'
@@ -355,10 +356,10 @@ def game_finish(request, session_id):
 
         # 4) play-time bonus, once a day
         bonus = 0
-        if not stats['bonus_claimed'] and stats['seconds_played'] + duration >= settings.GAME_PLAYTIME_BONUS_MINUTES * 60:
-            bonus = settings.GAME_PLAYTIME_BONUS_COINS
+        if not stats['bonus_claimed'] and stats['seconds_played'] + duration >= conf('GAME_PLAYTIME_BONUS_MINUTES') * 60:
+            bonus = conf('GAME_PLAYTIME_BONUS_COINS')
             CoinLedger.objects.create(user=user, amount=bonus, kind='playtime', session=session, date=today,
-                                      note=f'{settings.GAME_PLAYTIME_BONUS_MINUTES} min of play')
+                                      note=f'{conf('GAME_PLAYTIME_BONUS_MINUTES')} min of play')
 
         total = pickup + goal_coins + bonus
         wallet = _wallet(user, lock=True)

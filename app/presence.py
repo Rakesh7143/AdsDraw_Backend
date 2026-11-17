@@ -42,6 +42,8 @@ PING_EVENTS = ('open', 'heartbeat', 'background')
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def presence_ping(request):
+    from .retention import maybe_run_retention
+    maybe_run_retention()  # once a day, in the background
     event = request.data.get('event') if isinstance(request.data, dict) else None
     if event not in PING_EVENTS:
         event = 'heartbeat'

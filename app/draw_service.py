@@ -61,9 +61,18 @@ def announce_time(day=None) -> datetime:
     return timezone.make_aware(datetime.combine(day, t), timezone.get_current_timezone())
 
 
+def pick_close_time() -> time:
+    """Admin-set result time: picking closes and results can be published from here (local time)."""
+    return time(conf('PICK_CLOSE_HOUR'), conf('PICK_CLOSE_MINUTE'))
+
+
+def clock_label(t: time) -> str:
+    return datetime.combine(datetime.today(), t).strftime('%I:%M %p').lstrip('0')
+
+
 def picking_open(now=None) -> bool:
     now = timezone.localtime(now or timezone.now())
-    return now.time() < time(conf('PICK_CLOSE_HOUR'), 0)
+    return now.time() < pick_close_time()
 
 
 def auto_announce_due(now=None) -> bool:
@@ -99,7 +108,7 @@ def publish_result(day=None, *, auto=False, now=None) -> DrawOutcome:
     day = day or timezone.localtime(now).date()
 
     if day == timezone.localtime(now).date() and picking_open(now):
-        raise DrawError(f'Number picking is still open. Results can be published after {conf('PICK_CLOSE_HOUR')}:00.')
+        raise DrawError(f'Number picking is still open. Results can be published after {clock_label(pick_close_time())}.')
 
     drawn_randomly = False
     with transaction.atomic():
@@ -136,6 +145,7 @@ def publish_result(day=None, *, auto=False, now=None) -> DrawOutcome:
         )
 
     _invalidate_caches(day)
+    _notify_result(result, day)
     if auto:
         from .models import AdminAuditLog
         try:
@@ -152,6 +162,21 @@ def publish_result(day=None, *, auto=False, now=None) -> DrawOutcome:
         'random draw' if drawn_randomly else 'admin number', result.total_winners, result.total_distributed,
     )
     return DrawOutcome(result=result, auto=auto, drawn_randomly=drawn_randomly)
+
+
+def _notify_result(result, day):
+    """Inbox notices: everyone gets the number, each real winner gets their prize. Never blocks publishing."""
+    try:
+        from .models import Winner
+        from .notifications import notify_everyone, notify_user
+        notify_everyone(f'Result is out: #{result.winning_number}',
+                        f"The lucky number for {day.strftime('%d %b')} is #{result.winning_number}. See who won!",
+                        kind='result', target='winners')
+        for w in Winner.objects.filter(result=result).select_related('user'):
+            notify_user(w.user, 'You won! 🏆', f'Your pick #{w.winning_number} won ₹{w.prize_amount:,.2f}. It is in your wallet.'.replace('.00', ''),
+                        kind='win', target='wallet')
+    except Exception:
+        logger.exception('Result notifications failed')
 
 
 # ── automatic job ────────────────────────────────────────
@@ -216,6 +241,7 @@ def draw_status(now=None) -> dict:
         'picks_today': picks.count(),
         'pickers_of_number': picks.filter(picked_number=number).count() if number else None,
         'picking_open': picking_open(now),
+        'pick_close_at': timezone.make_aware(datetime.combine(day, pick_close_time()), timezone.get_current_timezone()).isoformat(),
         'auto_enabled': bool(conf('RESULT_AUTO_ANNOUNCE')),
         'auto_announce_at': at.isoformat(),
         'seconds_to_auto': max(0, int((at - now).total_seconds())),

@@ -26,7 +26,12 @@ class CustomUser(AbstractUser):
     referral_count = models.IntegerField(default=0)
     referral_bonus = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     refferred_by = models.CharField(max_length=50, null=True, blank=True)
-    
+
+    # Admin bookkeeping. Only the admin in blocked_by may unblock (if that admin is gone, any admin can).
+    blocked_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    blocked_at = models.DateTimeField(null=True, blank=True)
+    admin_added_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
     # Optional: Auto-generate referral_id
     def save(self, *args, **kwargs):
         if not self.referral_id:
@@ -748,3 +753,71 @@ class CoinLedger(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class DashboardEvent(models.Model):
+    """Admin-made promo/event shown as an animated banner on the user dashboard between start_at and end_at."""
+    title = models.CharField(max_length=80)
+    subtitle = models.CharField(max_length=160, blank=True, default='')
+    image = models.ImageField(upload_to='events/', null=True, blank=True)
+    theme = models.CharField(max_length=20, default='aurora')    # colour preset, see app/events.py THEMES
+    effect = models.CharField(max_length=20, default='sparkles')  # background animation, see EFFECTS
+    cta_label = models.CharField(max_length=30, blank=True, default='')
+    cta_target = models.CharField(max_length=30, blank=True, default='')  # in-app screen, see TARGETS
+    start_at = models.DateTimeField(db_index=True)
+    end_at = models.DateTimeField(db_index=True)
+    is_active = models.BooleanField(default=True)
+    priority = models.IntegerField(default=0)  # higher shows first
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-priority', 'start_at']
+
+    def __str__(self):
+        return self.title
+
+
+class RetentionRun(models.Model):
+    """One clean-up pass of old history (automatic daily or started by an admin)."""
+    trigger = models.CharField(max_length=10, default='auto')  # auto / manual
+    started_by = models.CharField(max_length=150, blank=True, default='')
+    days = models.PositiveIntegerField(default=30)
+    started_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=10, default='running')  # running / done / failed
+    deleted = models.JSONField(default=dict, blank=True)
+    error = models.CharField(max_length=300, blank=True, default='')
+
+    class Meta:
+        ordering = ['-started_at']
+
+
+class Notification(models.Model):
+    """
+    In-app notification. user=None means "everyone" (one row for a broadcast); segment sends
+    fan out to one row per user. Rows of one admin send share `batch`.
+    """
+    batch = models.UUIDField(default=uuid.uuid4, db_index=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE, related_name='notifications')
+    kind = models.CharField(max_length=20, default='admin')  # admin / result / win / payout / event / system
+    title = models.CharField(max_length=100)
+    body = models.CharField(max_length=500, blank=True, default='')
+    target = models.CharField(max_length=30, blank=True, default='')  # in-app screen to open
+    audience = models.CharField(max_length=30, blank=True, default='')
+    recipients = models.PositiveIntegerField(default=1)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class NotificationRead(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE, related_name='reads')
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'notification'], name='unique_notification_read')]

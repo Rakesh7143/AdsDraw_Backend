@@ -288,6 +288,7 @@ MIN_SECONDS_BETWEEN_ADS = 30        # server-side guard against scripted ad "wat
 PICK_NUMBER_MIN = 1
 PICK_NUMBER_MAX = 99
 PICK_CLOSE_HOUR = 17                # picking closes at 17:00 (TIME_ZONE)
+PICK_CLOSE_MINUTE = 0               # ...and minute (both editable in Admin › Settings)
 # Results: at RESULT_ANNOUNCE_HOUR:RESULT_ANNOUNCE_MINUTE (default 17:05), if the admin
 # has NOT set a lucky number, a number is drawn fairly (1-99) and announced automatically.
 # If the admin set a number, the automatic job does nothing - the admin announces it.
