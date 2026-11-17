@@ -1266,3 +1266,221 @@ class MiniGamesTests(BaseTestCase):
 
     def test_requires_login(self):
         self.assertEqual(self.client.get('/api/games/').status_code, 401)
+
+    def test_my_history(self):
+        from .models import GameSession
+        self.play(score=40, goal_met=True)
+        self.play(score=25)
+        self.play(slug='star-sweep', score=300)
+        # one play two days ago, so the streak is broken by yesterday
+        old = GameSession.objects.filter(user=self.user, game='star-sweep').first()
+        GameSession.objects.filter(pk=old.pk).update(play_date=timezone.localdate() - timedelta(days=2))
+        d = self.c.get('/api/games/history/?days=7').data
+        self.assertEqual(len(d['daily']), 7)
+        self.assertEqual(d['daily'][-1]['plays'], 2)
+        self.assertEqual(d['daily'][-3]['plays'], 1)
+        self.assertGreaterEqual(d['daily'][-1]['coins'], 30)
+        self.assertEqual((d['totals']['plays'], d['totals']['goals_met'], d['totals']['streak_days']), (3, 1, 1))
+        cricket = next(g for g in d['games'] if g['slug'] == 'sixer-storm')
+        self.assertEqual((cricket['plays'], cricket['best_score'], cricket['recent_scores']), (2, 40, [40, 25]))
+        self.assertEqual(len(d['recent']), 3)
+        # only my own plays
+        other = self.as_user(make_user('gamer_other'))
+        self.assertEqual(other.get('/api/games/history/').data['totals']['plays'], 0)
+
+    def test_clear_my_history(self):
+        from .models import GameProgress, GameSession, GameWallet
+        self.play(score=40, goal_met=True)
+        self.play(slug='star-sweep', score=300)
+        coins = GameWallet.objects.get(user=self.user).coins
+        self.assertEqual(self.client.post('/api/games/history/clear/').status_code, 401)
+        r = self.c.post('/api/games/history/clear/')
+        self.assertEqual(r.status_code, 200)
+        d = self.c.get('/api/games/history/?days=7').data
+        self.assertIsNotNone(d['cleared_at'])
+        self.assertEqual((d['totals']['plays'], d['totals']['coins_earned'], d['totals']['streak_days'], len(d['recent'])), (0, 0, 0, 0))
+        self.assertEqual(sum(x['plays'] + x['coins'] for x in d['daily']), 0)
+        self.assertTrue(all(g['plays'] == 0 and g['best_score'] == 0 and g['recent_scores'] == [] for g in d['games']))
+        # nothing is deleted: coins, plays on record and hub progress are untouched
+        self.assertEqual(GameWallet.objects.get(user=self.user).coins, coins)
+        self.assertEqual(GameSession.objects.filter(user=self.user, status='finished').count(), 2)
+        self.assertEqual(GameProgress.objects.get(user=self.user, game='sixer-storm').best_score, 40)
+        # plays after the clear show up again
+        self.play(score=12)
+        d = self.c.get('/api/games/history/?days=7').data
+        cricket = next(g for g in d['games'] if g['slug'] == 'sixer-storm')
+        self.assertEqual((d['totals']['plays'], cricket['plays'], cricket['best_score'], cricket['recent_scores']), (1, 1, 12, [12]))
+
+
+@override_settings(**TEST_SETTINGS, GAME_DAILY_COIN_CAP=60, GAME_GOAL_REWARDS_PER_DAY=1)
+class AdminGamesTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        from .models import GameSession, GameWallet
+        self.GameSession, self.GameWallet = GameSession, GameWallet
+        self.admin = self.as_user(CustomUser.objects.create_superuser(username='games_admin', email='ga@example.com', password=STRONG_PASSWORD))
+        self.ann = make_user('ann_plays', first_name='Ann')
+        self.ben = make_user('ben_plays')
+        # ann: 3 cricket plays (one goal) + 1 race; ben: 1 cricket play
+        self.play(self.ann, 'sixer-storm', score=40, goal_met=True)
+        self.play(self.ann, 'sixer-storm', score=20)
+        self.play(self.ann, 'sixer-storm', score=10)
+        self.play(self.ann, 'dune-drift-derby', score=900)
+        self.play(self.ben, 'sixer-storm', score=55)
+
+    def play(self, user, slug, seconds=120, **report):
+        c = self.as_user(user)
+        sid = c.post(f'/api/games/{slug}/start/', {'mode': 'continue'}, format='json').data['session']
+        self.GameSession.objects.filter(pk=sid).update(started_at=timezone.now() - timedelta(seconds=seconds), plan=[])
+        body = {'score': 5, 'duration': seconds, 'goal_met': False, 'collected': []}
+        body.update(report)
+        return c.post(f'/api/games/session/{sid}/finish/', body, format='json')
+
+    def test_admin_only(self):
+        for url in ('/api/admin/games/', '/api/admin/games/players/', '/api/admin/games/plays/', '/api/admin/games/conversions/',
+                    f'/api/admin/games/players/{self.ann.id}/'):
+            self.assertEqual(self.as_user(self.ann).get(url).status_code, 403, url)
+
+    def test_overview_ranks_most_played_and_totals(self):
+        d = self.admin.get('/api/admin/games/').data
+        self.assertEqual(d['summary']['total_plays'], 5)
+        self.assertEqual(d['summary']['players'], 2)
+        top = d['games'][0]
+        self.assertEqual((top['slug'], top['plays'], top['players'], top['best_score']), ('sixer-storm', 4, 2, 55))
+        self.assertEqual(top['best_by']['username'], 'ben_plays')
+        self.assertEqual(top['share'], 80.0)
+        self.assertEqual(len(d['games']), 7)
+        self.assertGreaterEqual(d['summary']['coins_issued'], 30)     # ann's goal reward
+        self.assertEqual(d['summary']['coins_outstanding'], d['summary']['coins_issued'])
+
+    def test_players_list_search_and_favourite(self):
+        d = self.admin.get('/api/admin/games/players/?sort=plays').data
+        self.assertEqual([p['username'] for p in d['players']], ['ann_plays', 'ben_plays'])
+        ann = d['players'][0]
+        self.assertEqual((ann['plays'], ann['favourite']['slug'], ann['favourite']['plays']), (4, 'sixer-storm', 3))
+        self.assertGreaterEqual(ann['coins'], 30)
+        d = self.admin.get('/api/admin/games/players/?search=ben').data
+        self.assertEqual([p['username'] for p in d['players']], ['ben_plays'])
+
+    def test_player_detail(self):
+        d = self.admin.get(f'/api/admin/games/players/{self.ann.id}/').data
+        self.assertEqual(d['totals']['plays'], 4)
+        self.assertEqual(d['totals']['goals_met'], 1)
+        self.assertEqual(len(d['plays']), 4)
+        self.assertEqual(d['games'][0]['slug'], 'sixer-storm')
+        self.assertEqual(d['games'][0]['best_score'], 40)
+        self.assertTrue(any(c['kind'] == 'goal' for c in d['coins']))
+        self.assertEqual(self.admin.get('/api/admin/games/players/999999/').status_code, 404)
+
+    def test_play_history_filters(self):
+        d = self.admin.get('/api/admin/games/plays/').data
+        self.assertEqual(len(d['plays']), 5)
+        self.assertFalse(d['has_more'])
+        d = self.admin.get('/api/admin/games/plays/?game=dune-drift-derby').data
+        self.assertEqual([(p['user']['username'], p['score']) for p in d['plays']], [('ann_plays', 900)])
+        self.assertEqual(len(self.admin.get('/api/admin/games/plays/?search=ben').data['plays']), 1)
+
+    def test_conversion_history(self):
+        self.assertEqual(self.admin.get('/api/admin/games/conversions/').data['count'], 0)
+        self.GameWallet.objects.filter(user=self.ben).update(coins=2100)
+        self.as_user(self.ben).post('/api/games/convert/', {}, format='json')
+        d = self.admin.get('/api/admin/games/conversions/').data
+        self.assertEqual((d['count'], d['total_coins'], d['total_rupees']), (1, 2000, 20.0))
+        row = d['conversions'][0]
+        self.assertEqual((row['user']['username'], row['amount'], row['rupees']), ('ben_plays', -2000, 20.0))
+        s = self.admin.get('/api/admin/games/').data['summary']
+        self.assertEqual((s['coins_converted'], s['rupees_paid'], s['conversions']), (2000, 20.0, 1))
+        d = self.admin.get(f'/api/admin/games/players/{self.ben.id}/').data
+        self.assertEqual((d['rupees_converted'], d['money_balance'], len(d['conversions'])), (20.0, 20.0, 1))
+
+
+@override_settings(**TEST_SETTINGS)
+class PicksExportTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.boss = CustomUser.objects.create_superuser(username='export_admin', email='ex@example.com', password=STRONG_PASSWORD)
+        self.admin = self.as_user(self.boss)
+        self.amy = make_user('amy_pick', first_name='Amy', last_name='Shah', email='amy@example.com')
+        self.raj = make_user('raj_pick')
+        today = timezone.localdate()
+        self.d1, self.d2 = today - timedelta(days=2), today - timedelta(days=1)
+        # day 1: announced, winning number 7 -> amy won, raj lost
+        Result.objects.create(date=self.d1, winning_number=7, status='announced', prize_pool=Decimal('100'), total_winners=1, total_distributed=Decimal('50'))
+        PickedNumber.objects.create(user=self.amy, picked_number=7, watch_date=self.d1, is_winner=True, prize_amount=Decimal('50'))
+        PickedNumber.objects.create(user=self.raj, picked_number=12, watch_date=self.d1)
+        # day 2: not announced yet -> pending
+        PickedNumber.objects.create(user=self.amy, picked_number=33, watch_date=self.d2)
+        # outside the range
+        PickedNumber.objects.create(user=self.raj, picked_number=5, watch_date=today - timedelta(days=10))
+
+    def link(self, **body):
+        return self.admin.post('/api/admin/picks/export-link/', body, format='json')
+
+    def download(self, start, end):
+        r = self.link(**{'from': start.isoformat(), 'to': end.isoformat()})
+        self.assertEqual(r.status_code, 200, r.data)
+        url = r.data['url']
+        return self.client.get(url[url.index('/api/'):])
+
+    def test_workbook_contents(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        resp = self.download(self.d1, self.d2)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('spreadsheetml', resp['Content-Type'])
+        self.assertIn(f'picks_{self.d1}_to_{self.d2}.xlsx', resp['Content-Disposition'])
+        wb = load_workbook(BytesIO(resp.content))
+        self.assertEqual(wb.sheetnames, ['Picks', 'Users', 'By number', 'Daily results'])
+        rows = list(wb['Picks'].iter_rows(min_row=2, values_only=True))
+        self.assertEqual(len(rows), 3)   # the pick 10 days ago is excluded
+        outcome = {(r[3], r[7]): (r[8], r[9], r[10]) for r in rows}
+        self.assertEqual(outcome[('amy_pick', 7)], (7, 'Won', 50.0))
+        self.assertEqual(outcome[('raj_pick', 12)], (7, 'Lost', 0.0))
+        self.assertEqual(outcome[('amy_pick', 33)], (None, 'Pending', 0.0))
+        self.assertEqual(rows[0][4], 'Amy Shah')
+        users = {r[1]: r for r in wb['Users'].iter_rows(min_row=2, values_only=True) if r and r[0]}
+        self.assertEqual(users['amy_pick'][6:10], (2, 1, 0, 1))      # picks, wins, losses, pending
+        self.assertEqual(users['raj_pick'][6:10], (1, 0, 1, 0))
+        self.assertEqual(users['amy_pick'][11], 50.0)
+        days = [r for r in wb['Daily results'].iter_rows(min_row=2, values_only=True) if r and r[1] is not None or (r and r[4])]
+        self.assertEqual(days[0][1:3], (7, 'Announced'))
+        from .models import AdminAuditLog
+        self.assertTrue(AdminAuditLog.objects.filter(action='picks_export', admin=self.boss).exists())
+
+    def test_single_day_file_and_by_number_sheet(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        PickedNumber.objects.create(user=self.raj, picked_number=7, watch_date=self.d1, is_winner=True, prize_amount=Decimal('50'))
+        resp = self.download(self.d1, self.d1)
+        self.assertIn(f'picks_{self.d1}.xlsx', resp['Content-Disposition'])
+        rows = list(load_workbook(BytesIO(resp.content))['By number'].iter_rows(min_row=2, values_only=True))
+        top = rows[0]   # most-picked number first
+        self.assertEqual(top[1:3], (7, 2))
+        self.assertEqual(sorted(top[3].split(', ')), ['amy_pick', 'raj_pick'])
+        self.assertIn('Amy Shah', top[4])
+        self.assertEqual((top[5], top[6], top[7]), (7, 'Won', 50.0))
+        self.assertEqual(rows[1][1:3] + rows[1][6:7], (12, 1, 'Lost'))
+
+    def test_link_rows_count_and_validation(self):
+        self.assertEqual(self.link(**{'from': self.d1.isoformat(), 'to': self.d2.isoformat()}).data['rows'], 3)
+        self.assertEqual(self.link(**{'from': self.d2.isoformat(), 'to': self.d1.isoformat()}).status_code, 400)
+        self.assertEqual(self.link(**{'from': 'bad', 'to': self.d1.isoformat()}).status_code, 400)
+        self.assertEqual(self.link(**{'from': '2020-01-01', 'to': '2022-01-01'}).status_code, 400)
+
+    def test_only_admins_get_links(self):
+        r = self.as_user(self.amy).post('/api/admin/picks/export-link/', {'from': self.d1.isoformat(), 'to': self.d2.isoformat()}, format='json')
+        self.assertEqual(r.status_code, 403)
+
+    def test_bad_expired_or_demoted_token(self):
+        from unittest import mock
+        self.assertEqual(self.client.get('/api/admin/picks/export/?token=nope').status_code, 403)
+        url = self.link(**{'from': self.d1.isoformat(), 'to': self.d2.isoformat()}).data['url']
+        path = url[url.index('/api/'):]
+        with mock.patch('app.picks_export.LINK_MAX_AGE', -1):
+            self.assertEqual(self.client.get(path).status_code, 410)
+        CustomUser.objects.filter(pk=self.boss.pk).update(is_superuser=False)
+        self.assertEqual(self.client.get(path).status_code, 403)
+
+    def test_empty_range_still_downloads(self):
+        resp = self.download(timezone.localdate(), timezone.localdate())
+        self.assertEqual(resp.status_code, 200)

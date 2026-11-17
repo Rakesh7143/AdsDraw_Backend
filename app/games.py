@@ -22,7 +22,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, Max, Q, Sum
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -139,6 +139,102 @@ def games_home(request):
         'today': _today_stats(user, today),
         'recent': recent,
     })
+
+
+# ── my history (charts in the app) ───────────────────────
+HISTORY_RANGES = (7, 14, 30)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def games_history(request):
+    """The signed-in user's own play history: per day, per game, score trends, recent plays."""
+    user = request.user
+    try:
+        days = int(request.GET.get('days', 14))
+    except (TypeError, ValueError):
+        days = 14
+    if days not in HISTORY_RANGES:
+        days = 14
+    today = timezone.localdate()
+    start = today - timedelta(days=days - 1)
+    done = GameSession.objects.filter(user=user, status='finished')
+    wallet = _wallet(user)
+    cleared = wallet.history_cleared_at  # set by "Clear my history"; older plays are hidden, not deleted
+    ledger = CoinLedger.objects.filter(user=user, amount__gt=0)
+    if cleared:
+        done = done.filter(finished_at__gt=cleared)
+        ledger = ledger.filter(created_at__gt=cleared)
+
+    per_day = {r['play_date']: r for r in done.filter(play_date__gte=start).values('play_date').annotate(plays=Count('id'), seconds=Sum('duration'))}
+    coins_day = {r['date']: r['t'] for r in ledger.filter(date__gte=start).values('date').annotate(t=Sum('amount'))}
+    daily = []
+    for i in range(days):
+        d = start + timedelta(days=i)
+        r = per_day.get(d) or {}
+        daily.append({'date': d.isoformat(), 'plays': r.get('plays', 0), 'minutes': round((r.get('seconds') or 0) / 60), 'coins': coins_day.get(d, 0)})
+
+    # days in a row with at least one play, ending today (or yesterday if not played yet today)
+    played = set(done.filter(play_date__gte=today - timedelta(days=60)).values_list('play_date', flat=True))
+    streak, d = 0, today if today in played else today - timedelta(days=1)
+    while d in played:
+        streak += 1
+        d -= timedelta(days=1)
+
+    progress = {p.game: p for p in GameProgress.objects.filter(user=user)}
+    # after a clear, per-game numbers are counted from the remaining plays (the stage is never reset)
+    since = {r['game']: r for r in done.values('game').annotate(plays=Count('id'), seconds=Sum('duration'), best=Max('score'), coins=Sum('coins_awarded'))} if cleared else {}
+    games = []
+    for slug, g in GAMES.items():
+        p = progress.get(slug)
+        last = list(done.filter(game=slug).order_by('-finished_at').values_list('score', flat=True)[:12])[::-1]
+        row = {
+            'slug': slug, 'name': g['name'], 'plays': p.plays if p else 0, 'seconds': p.total_seconds if p else 0,
+            'best_score': p.best_score if p else 0, 'last_score': p.last_score if p else 0, 'stage': p.stage if p else 1,
+            'coins': p.coins_earned if p else 0, 'recent_scores': last,
+        }
+        if cleared:
+            r = since.get(slug) or {}
+            row.update(plays=r.get('plays', 0), seconds=r.get('seconds') or 0, best_score=r.get('best') or 0,
+                       last_score=last[-1] if last else 0, coins=r.get('coins') or 0)
+        games.append(row)
+
+    totals = done.aggregate(plays=Count('id'), seconds=Sum('duration'), goals=Count('id', filter=Q(goal_met=True)))
+    best_day = max(daily, key=lambda x: x['plays']) if daily else None
+    coins_earned = (ledger.aggregate(t=Sum('amount'))['t'] or 0) if cleared else wallet.lifetime_coins
+    return Response({
+        'days': days,
+        'cleared_at': cleared.isoformat() if cleared else None,
+        'daily': daily,
+        'games': games,
+        'totals': {
+            'plays': totals['plays'] or 0, 'seconds': totals['seconds'] or 0, 'goals_met': totals['goals'] or 0,
+            'coins_earned': coins_earned, 'coins_converted': wallet.converted_coins,
+            'rupees_converted': float(settings.GAME_RUPEES_PER_BLOCK * wallet.converted_coins / settings.GAME_COINS_PER_BLOCK),
+            'streak_days': streak,
+            'best_day': {'date': best_day['date'], 'plays': best_day['plays']} if best_day and best_day['plays'] else None,
+        },
+        'recent': [
+            {'id': str(x.id), 'game': x.game, 'game_name': GAMES.get(x.game, {}).get('name', x.game), 'stage': x.stage, 'score': x.score,
+             'duration': x.duration, 'goal_met': x.goal_met, 'coins': x.coins_awarded, 'at': (x.finished_at or x.started_at).isoformat()}
+            for x in done.order_by('-finished_at')[:40]
+        ],
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def games_history_clear(request):
+    """Clear the signed-in user's own history screen (charts, totals, recent plays).
+
+    It only moves a marker: plays before now are hidden from /api/games/history/. Coins, the daily
+    limits, best scores / stages on the games hub and the admin reports all stay exactly as they are.
+    """
+    with transaction.atomic():
+        wallet = _wallet(request.user, lock=True)
+        wallet.history_cleared_at = timezone.now()
+        wallet.save(update_fields=['history_cleared_at', 'updated_at'])
+    return Response({'cleared_at': wallet.history_cleared_at.isoformat()})
 
 
 # ── play ─────────────────────────────────────────────────

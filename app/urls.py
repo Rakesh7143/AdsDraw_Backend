@@ -14,7 +14,11 @@ from .admin_users import (
     admin_user_detail, manage_users_api, password_reset_page,
 )
 from .presence import admin_live_users, presence_ping
-from .games import game_convert, game_finish, game_start, games_home
+from .picks_export import admin_picks_export, admin_picks_export_link
+from .games import game_convert, game_finish, game_start, games_history, games_history_clear, games_home
+from .games_admin import (
+    admin_games_conversions, admin_games_overview, admin_games_player, admin_games_players, admin_games_plays,
+)
 
 urlpatterns  = [
     path('', TemplateView.as_view(template_name='home.html'), name='home'),
@@ -80,9 +84,17 @@ urlpatterns  = [
     path('api/presence/ping/', presence_ping, name='presence_ping'),
     # mini games & coins
     path('api/games/', games_home, name='games_home'),
+    path('api/games/history/', games_history, name='games_history'),
+    path('api/games/history/clear/', games_history_clear, name='games_history_clear'),
     path('api/games/convert/', game_convert, name='game_convert'),
     path('api/games/session/<uuid:session_id>/finish/', game_finish, name='game_finish'),
     path('api/games/<slug:slug>/start/', game_start, name='game_start'),
+    # admin: mini games (read-only)
+    path('api/admin/games/', admin_games_overview, name='admin_games_overview'),
+    path('api/admin/games/players/', admin_games_players, name='admin_games_players'),
+    path('api/admin/games/players/<int:user_id>/', admin_games_player, name='admin_games_player'),
+    path('api/admin/games/plays/', admin_games_plays, name='admin_games_plays'),
+    path('api/admin/games/conversions/', admin_games_conversions, name='admin_games_conversions'),
     # account & trust
     path('api/app-config/', app_config, name='app_config'),
     path('api/results/history/', result_history, name='result_history'),
@@ -94,6 +106,8 @@ urlpatterns  = [
     path('api/auth/delete-account/', delete_account, name='delete_account_api'),
     path('reset-password/<str:uidb64>/<str:token>/', password_reset_page, name='password_reset_page'),
     path('api/admin/all-picks/', admin_all_picks_api, name='admin_all_picks_api'),
+    path('api/admin/picks/export-link/', admin_picks_export_link, name='admin_picks_export_link'),
+    path('api/admin/picks/export/', admin_picks_export, name='admin_picks_export'),
     path('api/admin/least-picked/', least_picked_number_api, name='least_picked_number_api'),
     path('api/admin/set-winning-number/', set_winning_number_api, name='set_winning_number_api'),
 

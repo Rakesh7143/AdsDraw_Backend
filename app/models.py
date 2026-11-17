@@ -692,6 +692,9 @@ class GameWallet(models.Model):
     coins = models.PositiveIntegerField(default=0)
     lifetime_coins = models.PositiveIntegerField(default=0)
     converted_coins = models.PositiveIntegerField(default=0)
+    # "Clear my history": the player's own history screen only shows plays after this moment.
+    # Nothing is deleted, so coins, daily limits, scores/stages and the admin reports are unaffected.
+    history_cleared_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
 
