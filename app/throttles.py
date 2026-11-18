@@ -63,6 +63,7 @@ ENDPOINT_RULES = {
     'admin_create_user': ('admin_sensitive', WRITE),
     'admin_set_password': ('admin_sensitive', WRITE),
     'admin_reset_link': ('admin_sensitive', WRITE),
+    'admin_delete_own_account': ('admin_sensitive', WRITE),
     'admin_clear_user_data': ('admin_sensitive', WRITE),
     'admin_cleanup': ('admin_sensitive', WRITE),
 }
@@ -94,17 +95,21 @@ class EndpointRateThrottle(SimpleRateThrottle):
 
 
 # ── account lockout (independent of IP) ─────────────────
-LOCKOUT_ATTEMPTS = 5
-LOCKOUT_SECONDS = 15 * 60
 
 
 def _lock_key(identifier):
     return f'login_fail:{(identifier or "").strip().lower()}'
 
 
+def _lock_conf():
+    from .security import conf
+    return conf('LOGIN_LOCKOUT_ENABLED'), conf('LOGIN_LOCKOUT_ATTEMPTS'), conf('LOGIN_LOCKOUT_MINUTES') * 60
+
+
 def is_locked_out(identifier):
     try:
-        return (cache.get(_lock_key(identifier)) or 0) >= LOCKOUT_ATTEMPTS
+        enabled, attempts, _ = _lock_conf()
+        return enabled and (cache.get(_lock_key(identifier)) or 0) >= attempts
     except Exception:
         return False
 
@@ -112,7 +117,7 @@ def is_locked_out(identifier):
 def register_failed_login(identifier):
     key = _lock_key(identifier)
     try:
-        if not cache.add(key, 1, LOCKOUT_SECONDS):
+        if not cache.add(key, 1, _lock_conf()[2]):
             cache.incr(key)
     except Exception:
         pass

@@ -380,7 +380,7 @@ def referred_users_list(request):
             'id': referral.id,
             'name': referred_user.get_full_name() or referred_user.username,
             'username': referred_user.username,
-            'email': referred_user.email,
+            # no 'email': a referrer must not collect the emails of the people they invited
             'earned': float(referral.total_earned or 0),
             'registration_reward_paid': referral.registration_reward_paid,
             'active_days': referral.active_days,
@@ -413,7 +413,7 @@ def login_view(request):
             'message': 'Too many failed attempts. Try again in 15 minutes or reset your password.',
         }, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
-    serializer = LoginSerializer(data=request.data)
+    serializer = LoginSerializer(data=request.data, context={"request": request})
 
     if serializer.is_valid():
         user = serializer.validated_data['user']
@@ -2026,7 +2026,6 @@ def check_ad_limit(request):
 @permission_classes([IsAuthenticated])
 def record_ad_watch(request):
     user = request.user
-    today = timezone.localdate()
 
     serializer = RecordAdWatchSerializer(data=request.data)
     if not serializer.is_valid():
@@ -2042,6 +2041,41 @@ def record_ad_watch(request):
     ad_duration = serializer.validated_data.get('ad_duration', 60)
     is_completed = serializer.validated_data.get('is_completed', True)
 
+    # Server-side check (AdMob SSV): only reward an ad Google has confirmed was watched.
+    from .ad_ssv import add_pending_claim, claim_verification, pop_claim_result, take_pending_claim
+    if is_completed and conf('ADS_REQUIRE_SERVER_CHECK'):
+        retry = str(request.data.get('retry', '')).lower() in ('1', 'true')
+        with transaction.atomic():
+            verification = claim_verification(user)
+            if verification is None:
+                # Google's confirmation already arrived and gave the reward: report it.
+                done = pop_claim_result(user.pk) if retry else None
+                if done:
+                    return Response(done[1], status=done[0])
+                # Google's confirmation usually lands within seconds of the app's call.
+                # Remember the claim: the reward is given when the confirmation arrives.
+                if not retry:
+                    add_pending_claim(user.pk)
+                return Response({
+                    'success': False,
+                    'pending_verification': True,
+                    'message': 'Checking your ad with Google…',
+                }, status=status.HTTP_202_ACCEPTED)
+            take_pending_claim(user.pk)  # this call is the claim; don't let Google's call grant it again
+            code, payload = grant_ad_reward(user, ad_duration, is_completed, verification=verification)
+        return Response(payload, status=code)
+
+    code, payload = grant_ad_reward(user, ad_duration, is_completed)
+    return Response(payload, status=code)
+
+
+def grant_ad_reward(user, ad_duration=60, is_completed=True, verification=None):
+    """
+    Counts one watched ad for `user` (daily limit, extra picks, streak). Returns (http_status, payload).
+    `verification` = the AdMob SSV confirmation behind this reward; it is marked used only if the
+    reward is actually given, so a refused one (e.g. daily limit) isn't wasted.
+    """
+    today = timezone.localdate()
     try:
         with transaction.atomic():
             # Serialise this user's ad requests so limits cannot be raced
@@ -2061,16 +2095,13 @@ def record_ad_watch(request):
             daily_limit = daily_ad_limit(extra)
 
             if ads_today >= daily_limit:
-                return Response(
-                    {
-                        'success': False,
-                        'message': f'Daily ad limit reached ({daily_limit} ads/day)',
-                        'ads_watched_today': ads_today,
-                        'daily_limit': daily_limit,
-                        'can_watch_ad': False
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
+                return status.HTTP_403_FORBIDDEN, {
+                    'success': False,
+                    'message': f'Daily ad limit reached ({daily_limit} ads/day)',
+                    'ads_watched_today': ads_today,
+                    'daily_limit': daily_limit,
+                    'can_watch_ad': False
+                }
 
             # An ad cannot finish faster than the minimum ad length
             last_watch = (
@@ -2079,25 +2110,28 @@ def record_ad_watch(request):
                 .values_list('watched_at', flat=True)
                 .first()
             )
-            if last_watch and (timezone.now() - last_watch).total_seconds() < settings.MIN_SECONDS_BETWEEN_ADS:
-                return Response(
-                    {
-                        'success': False,
-                        'message': 'Please watch the full ad before continuing.',
-                        'ads_watched_today': ads_today,
-                        'daily_limit': daily_limit,
-                        'can_watch_ad': True
-                    },
-                    status=status.HTTP_429_TOO_MANY_REQUESTS
-                )
+            # (A Google-confirmed ad is proof enough; the timing guard is for unverified calls.)
+            if verification is None and last_watch and (timezone.now() - last_watch).total_seconds() < settings.MIN_SECONDS_BETWEEN_ADS:
+                return status.HTTP_429_TOO_MANY_REQUESTS, {
+                    'success': False,
+                    'message': 'Please watch the full ad before continuing.',
+                    'ads_watched_today': ads_today,
+                    'daily_limit': daily_limit,
+                    'can_watch_ad': True
+                }
 
-            AdWatch.objects.create(
+            watch = AdWatch.objects.create(
                 user=user,
                 ad_duration=ad_duration,
                 is_completed=is_completed,
                 watch_date=today,
-                ad_url="ADSTERRA"
+                ad_url="ADMOB" if verification else "ADSTERRA",
+                ssv_verified=verification is not None,
             )
+            if verification is not None:
+                verification.consumed_at = timezone.now()
+                verification.ad_watch = watch
+                verification.save(update_fields=['consumed_at', 'ad_watch'])
 
             new_ads_watched = ads_today + (1 if is_completed else 0)
 
@@ -2118,16 +2152,15 @@ def record_ad_watch(request):
 
     except Exception:
         logger.exception("record_ad_watch failed for user %s", user.pk)
-        return Response(
-            {'success': False, 'message': 'Failed to record ad watch. Please try again.'},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+        return status.HTTP_500_INTERNAL_SERVER_ERROR, {
+            'success': False, 'message': 'Failed to record ad watch. Please try again.'
+        }
 
     invalidate_dashboard_cache(user.pk)
 
-    return Response(
-        {
+    return status.HTTP_201_CREATED, {
             'success': True,
+            'verified': verification is not None,
             'message': 'Ad watched successfully! 🎉',
             'ads_watched_today': new_ads_watched,
             'remaining_ads': max(0, daily_limit - new_ads_watched),
@@ -2136,9 +2169,7 @@ def record_ad_watch(request):
             'extra_ads_watched': extra.ads_watched if extra else 0,
             'extra_ads_required': extra.ads_required if extra else 0,
             'extra_picks_remaining': extra.remaining if extra else 0,
-        },
-        status=status.HTTP_201_CREATED
-    )
+        }
 
 
 # ============ DASHBOARD & STATS ENDPOINTS ============
@@ -2305,9 +2336,11 @@ def get_recent_winners(request):
             status=status.HTTP_200_OK
         )
 
-    except Exception as e:
+    except Exception:
+        # never send internal error details to the app
+        logger.exception('get_recent_winners failed')
         return Response(
-            {'error': str(e)},
+            {'error': 'Could not load recent winners. Please try again.'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 

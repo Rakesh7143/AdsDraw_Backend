@@ -562,7 +562,8 @@ def admin_daily_results(request):
 @permission_classes(ADMIN)
 def admin_settings(request):
     """GET grouped settings · PUT {changes: {KEY: value}} (validated, audited)."""
-    from .security import audit, save_settings, settings_payload
+    from .ad_ssv import ssv_status
+    from .security import audit, crowdsec_status, save_settings, settings_payload
     if request.method == 'PUT':
         changes = request.data.get('changes') or {}
         if not isinstance(changes, dict) or not changes:
@@ -576,7 +577,7 @@ def admin_settings(request):
             audit(request, 'settings.update', summary=', '.join(f'{k}: {o} → {n}' for k, (o, n) in diff.items()),
                   changes={k: {'from': o, 'to': n} for k, (o, n) in diff.items()})
         return Response({'success': True, 'changed': list(diff), 'settings': settings_payload()})
-    return Response({'success': True, 'settings': settings_payload()})
+    return Response({'success': True, 'settings': settings_payload(), 'crowdsec': crowdsec_status(), 'ad_ssv': ssv_status()})
 
 
 # ── audit log ────────────────────────────────────────────

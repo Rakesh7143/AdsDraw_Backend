@@ -325,6 +325,8 @@ class AdWatch(models.Model):
     ad_duration = models.IntegerField(default=60)  # seconds
     ad_url = models.CharField(max_length=500, default="ADSTERRA")
     is_completed = models.BooleanField(default=True)
+    # True when Google's server-side verification (AdMob SSV) confirmed this ad was watched
+    ssv_verified = models.BooleanField(default=False)
     
     class Meta:
         db_table = 'ad_watches'
@@ -335,6 +337,32 @@ class AdWatch(models.Model):
     
     def __str__(self):
         return f"{self.user.username} - {self.watch_date}"
+
+
+class AdRewardVerification(models.Model):
+    """
+    One AdMob server-side verification (SSV) callback: Google's signed proof that a user
+    finished a rewarded ad. Each transaction is stored once (replays are ignored) and is
+    used for at most one reward (`consumed_at`).
+    """
+    transaction_id = models.CharField(max_length=128, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True,
+                             related_name='ad_verifications')
+    ad_unit = models.CharField(max_length=64, blank=True, default='')
+    reward_item = models.CharField(max_length=64, blank=True, default='')
+    reward_amount = models.IntegerField(default=0)
+    custom_data = models.CharField(max_length=256, blank=True, default='')
+    received_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    ad_watch = models.OneToOneField(AdWatch, on_delete=models.SET_NULL, null=True, blank=True, related_name='verification')
+
+    class Meta:
+        db_table = 'ad_reward_verifications'
+        ordering = ['-received_at']
+        indexes = [models.Index(fields=['user', 'consumed_at', 'received_at'])]
+
+    def __str__(self):
+        return f"{self.user_id} · {self.transaction_id}"
 
 
 class UserStats(models.Model):
@@ -412,6 +440,15 @@ class WithdrawalRequest(models.Model):
         return f"{self.user.username} - ₹{self.amount} - {self.status}"
 
 
+def payment_proof_path(instance, filename):
+    """
+    Random, unguessable file name. Uploaded files under /media/ are served without a login,
+    so a name like "proof.pdf" or "Screenshot_20260617_222631.jpg" could be guessed by anyone.
+    """
+    ext = os.path.splitext(filename or '')[1].lower()[:10]
+    return f'payment_proofs/{uuid.uuid4().hex}{ext}'
+
+
 # ✅ NEW MODEL: Payment Proof
 class PaymentProof(models.Model):
     withdrawal = models.OneToOneField(
@@ -421,7 +458,7 @@ class PaymentProof(models.Model):
     )
     
     proof_file = models.FileField(
-        upload_to='payment_proofs/',
+        upload_to=payment_proof_path,
         help_text="Screenshot, receipt, or PDF of payment"
     )
     

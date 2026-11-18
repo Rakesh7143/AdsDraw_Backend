@@ -6,12 +6,16 @@ Security & runtime configuration helpers:
   * client_ip()     – real client IP behind the proxy
   * MaintenanceMiddleware – blocks the user API (not admins) while maintenance mode is on
 """
+import functools
+import ipaddress
 import logging
+import re
+import time
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.cache import cache
-from django.http import JsonResponse
+from django.http import HttpResponse, HttpResponseNotFound, JsonResponse
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,17 @@ SETTINGS_REGISTRY = {
     'DEVICE_MAX_ACCOUNTS': ('security', 'Max accounts per device', 'int', 3, 1, 50, ''),
     'DEVICE_REGISTRATION_COOLDOWN_HOURS': ('security', 'Hours between sign-ups on one device', 'int', 24, 0, 720, ''),
     'REQUIRE_DEVICE_FINGERPRINT': ('security', 'Require device check at sign-up', 'bool', False, None, None, ''),
+    'ADS_REQUIRE_SERVER_CHECK': ('security', 'Only reward ads Google confirms', 'bool', False, None, None, 'Rewards an ad only after Google’s server confirms it was watched (AdMob server-side verification), so fake “ad watched” calls earn nothing. Turn on only after the box above says confirmations are arriving.'),
+    # Attack protection (login lock-out, flood limits, CrowdSec, IP lists) - applied instantly
+    'LOGIN_LOCKOUT_ENABLED': ('protection', 'Login lock-out', 'bool', True, None, None, 'Lock an account after too many wrong passwords (app login and the Django admin website).'),
+    'LOGIN_LOCKOUT_ATTEMPTS': ('protection', 'Wrong passwords before lock', 'int', 5, 3, 20, 'Counted per account, not per phone or network.'),
+    'LOGIN_LOCKOUT_MINUTES': ('protection', 'Lock duration (minutes)', 'int', 15, 1, 1440, 'How long the account stays locked. A successful password reset is the way out sooner.'),
+    'FLOOD_LIMIT_ENABLED': ('protection', 'Flood limits', 'bool', True, None, None, 'Stops one network address (IP) from flooding the server with requests.'),
+    'FLOOD_API_PER_MINUTE': ('protection', 'Requests per minute per IP', 'int', 600, 60, 6000, 'For the whole app. Keep it high: many mobile users can share one IP.'),
+    'FLOOD_SIGNIN_PER_MINUTE': ('protection', 'Sign-in requests per minute per IP', 'int', 30, 5, 300, 'Login, sign-up, OTP and password-reset requests.'),
+    'CROWDSEC_BLOCKING': ('protection', 'Block attackers found by CrowdSec', 'bool', False, None, None, 'Refuses IPs that CrowdSec has banned (scanners, brute force, community blocklist). Needs CrowdSec set up on the server - see SECURITY_SETUP.md.'),
+    'TRUSTED_IPS': ('protection', 'Trusted IPs (never blocked)', 'iplist', '', None, 1000, 'Comma-separated IPs or ranges (e.g. 203.0.113.7, 10.0.0.0/8). Skipped by flood limits, CrowdSec and the blocked list - use it to un-block someone.'),
+    'BLOCKED_IPS': ('protection', 'Blocked IPs', 'iplist', '', None, 2000, 'Comma-separated IPs or ranges that can’t use the app at all. Careful: don’t add your own IP.'),
     # App
     'MAINTENANCE_MODE': ('app', 'Maintenance mode', 'bool', False, None, None, 'Users see a maintenance screen; admins keep access.'),
     'MAINTENANCE_MESSAGE': ('app', 'Maintenance message', 'str', 'We are upgrading Roz Pick. Back shortly!', None, 200, ''),
@@ -104,6 +119,23 @@ def _coerce(key, raw):
         if unknown:
             raise ValueError(f'{label}: unknown option(s) {", ".join(sorted(unknown))}')
         return ','.join(x for x in lo if x in picked)
+    if typ == 'iplist':  # comma / space / newline separated IPs or CIDR ranges, normalised
+        items = raw if isinstance(raw, (list, tuple)) else re.split(r'[\s,;]+', str(raw or ''))
+        out = []
+        for item in (str(x).strip() for x in items):
+            if not item:
+                continue
+            try:
+                net = str(ipaddress.ip_network(item, strict=False))
+            except ValueError:
+                raise ValueError(f'{label}: “{item}” is not an IP address or range')
+            net = net[:-3] if net.endswith('/32') else net[:-4] if net.endswith('/128') else net
+            if net not in out:
+                out.append(net)
+        v = ', '.join(out)
+        if hi is not None and len(v) > hi:
+            raise ValueError(f'{label}: list is too long (max {hi} characters)')
+        return v
     if typ == 'decimal':
         try:
             v = Decimal(str(raw)).quantize(Decimal('0.01'))
@@ -283,7 +315,7 @@ def audit(request, action, target=None, summary='', **details):
 
 # ── maintenance mode ─────────────────────────────────────
 MAINTENANCE_ALLOWED = ('/api/app-config/', '/api/auth/login/', '/api/auth/refresh/', '/api/auth/google/',
-                       '/api/auth/profile/', '/api/admin/')
+                       '/api/auth/profile/', '/api/admin/', '/api/ads/ssv/')
 
 
 class MaintenanceMiddleware:
@@ -311,3 +343,212 @@ class MaintenanceMiddleware:
             return bool(res and res[0].is_superuser)
         except Exception:
             return False
+
+
+# ── admin IP allow-lists ─────────────────────────────────
+def _parse_networks(entries):
+    nets = []
+    for item in entries or ():
+        try:
+            nets.append(ipaddress.ip_network(item.strip(), strict=False))
+        except ValueError:
+            logger.error('Ignoring invalid IP / range in admin allow-list: %r', item)
+    return nets
+
+
+def ip_allowed(ip, networks):
+    try:
+        addr = ipaddress.ip_address((ip or '').strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
+
+
+class AdminIPAllowlistMiddleware:
+    """
+    Limits admin areas to known IPs (settings ADMIN_SITE_ALLOWED_IPS / ADMIN_API_ALLOWED_IPS).
+    An empty list means that area has no IP limit. Other IPs never reach the login form or API:
+    the Django admin website answers 404 (it looks like it isn't there), the admin API 403.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+        self.site_nets = _parse_networks(getattr(settings, 'ADMIN_SITE_ALLOWED_IPS', ()))
+        self.api_nets = _parse_networks(getattr(settings, 'ADMIN_API_ALLOWED_IPS', ()))
+        self.site_prefix = '/' + settings.ADMIN_URL.lstrip('/')
+
+    def __call__(self, request):
+        path = request.path
+        if self.site_nets and path.startswith(self.site_prefix) and not ip_allowed(client_ip(request), self.site_nets):
+            logger.warning('Blocked admin site request from %s', client_ip(request))
+            return HttpResponseNotFound()
+        if self.api_nets and path.startswith('/api/admin/') and not ip_allowed(client_ip(request), self.api_nets):
+            logger.warning('Blocked admin API request from %s to %s', client_ip(request), path)
+            return JsonResponse({'success': False, 'error': 'Admin access is not allowed from this network.'}, status=403)
+        return self.get_response(request)
+
+
+# ── django-axes hooks: read the admin-editable settings on every check ───
+def axes_failure_limit(request=None, credentials=None):
+    return conf('LOGIN_LOCKOUT_ATTEMPTS')
+
+
+def axes_cooloff(request=None):
+    from datetime import timedelta
+    return timedelta(minutes=conf('LOGIN_LOCKOUT_MINUTES'))
+
+
+def axes_never_lock(request=None, credentials=None):
+    """axes 'whitelist' hook: when the admin turns the lock-out off, nobody is locked."""
+    return not conf('LOGIN_LOCKOUT_ENABLED')
+
+
+# ── django-axes lock-out response ────────────────────────
+def axes_lockout_response(request, original_response=None, credentials=None):
+    """JSON for the app API (same shape as the login view's errors); plain text for the admin website."""
+    minutes = conf('LOGIN_LOCKOUT_MINUTES')
+    message = (f'Too many failed attempts. Try again in {minutes} minutes or reset your password.'
+               if minutes else 'Too many failed attempts. Reset your password to sign in.')
+    if request.path.startswith('/api/'):
+        response = JsonResponse({'status': 'error', 'message': message}, status=settings.AXES_HTTP_RESPONSE_CODE)
+    else:
+        response = HttpResponse(message, status=settings.AXES_HTTP_RESPONSE_CODE, content_type='text/plain; charset=utf-8')
+    if minutes and settings.AXES_ENABLE_RETRY_AFTER_HEADER:
+        response['Retry-After'] = str(minutes * 60)
+    return response
+
+
+# ── attack protection: IP lists, CrowdSec, flood limits (admin-editable) ──
+SIGNIN_PATHS = ('/api/auth/login/', '/api/auth/register/', '/api/auth/google/', '/api/auth/forgot-password/',
+                '/api/auth/verify-otp/', '/api/auth/reset-password/')
+
+
+@functools.lru_cache(maxsize=16)
+def _networks(value):
+    """Parsed networks for a stored ip-list string (cached by the string, so edits apply at once)."""
+    return tuple(_parse_networks([x for x in value.split(',') if x.strip()]))
+
+
+def _in_list(ip, key):
+    value = conf(key)
+    return bool(value) and ip_allowed(ip, _networks(value))
+
+
+def _is_public(ip):
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def crowdsec_banned(ip):
+    """
+    Asks the CrowdSec Local API whether `ip` is banned. Answers are cached for a minute.
+    Fails open: if CrowdSec is down or not configured, nobody is blocked.
+    """
+    url = (getattr(settings, 'CROWDSEC_LAPI_URL', '') or '').rstrip('/')
+    key = getattr(settings, 'CROWDSEC_BOUNCER_KEY', '') or ''
+    if not (url and key and ip and _is_public(ip)):
+        return False
+    ck = f'crowdsec:{ip}'
+    try:
+        hit = cache.get(ck)
+    except Exception:
+        hit = None
+    if hit is not None:
+        return hit == 'ban'
+    import requests
+    try:
+        r = requests.get(f'{url}/v1/decisions', params={'ip': ip}, headers={'X-Api-Key': key}, timeout=1.0)
+        decisions = r.json() if r.status_code == 200 else None
+        state = 'ban' if any((d or {}).get('type') == 'ban' for d in (decisions or [])) else 'ok'
+        ttl = 60
+    except Exception as e:  # CrowdSec unreachable: let traffic through, retry soon
+        logger.warning('CrowdSec check failed: %s', e)
+        state, ttl = 'error', 15
+    try:
+        cache.set(ck, state, ttl)
+    except Exception:
+        pass
+    return state == 'ban'
+
+
+def crowdsec_status():
+    """For the admin console: is CrowdSec configured on the server, and can we reach it?"""
+    url = (getattr(settings, 'CROWDSEC_LAPI_URL', '') or '').rstrip('/')
+    key = getattr(settings, 'CROWDSEC_BOUNCER_KEY', '') or ''
+    if not (url and key):
+        return {'configured': False, 'reachable': False}
+    import requests
+    try:
+        r = requests.get(f'{url}/v1/decisions', params={'ip': '192.0.2.1'}, headers={'X-Api-Key': key}, timeout=1.5)
+        return {'configured': True, 'reachable': r.status_code == 200}
+    except Exception:
+        return {'configured': True, 'reachable': False}
+
+
+def _count_hit(key, window):
+    try:
+        if cache.add(key, 1, window + 1):
+            return 1
+        return cache.incr(key)
+    except Exception:
+        return 0
+
+
+class AttackProtectionMiddleware:
+    """
+    Runs before the app on every request, with settings the admin can change in
+    Admin › Settings › Attack protection (applied within a minute, no restart):
+      1. Trusted IPs  -> always let through (also the way to un-block someone)
+      2. Blocked IPs  -> 403
+      3. CrowdSec     -> 403 for IPs CrowdSec has banned (when switched on)
+      4. Flood limits -> 429 when one IP sends too many requests in a minute
+    nginx keeps fixed, higher limits in front of this as a safety net.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        path = request.path
+        # Static files, and Google's signed ad confirmations (they come in bulk from a few Google IPs).
+        if path.startswith((settings.STATIC_URL or '/static/', settings.MEDIA_URL or '/media/', '/api/ads/ssv/')):
+            return self.get_response(request)
+        ip = client_ip(request) or ''
+        try:
+            blocked = self._check(path, ip)
+        except Exception:  # protection must never take the site down
+            logger.exception('Attack protection check failed')
+            blocked = None
+        return blocked or self.get_response(request)
+
+    def _check(self, path, ip):
+        if _in_list(ip, 'TRUSTED_IPS'):
+            return None
+        if _in_list(ip, 'BLOCKED_IPS'):
+            logger.warning('Blocked IP %s (admin blocked list) -> %s', ip, path)
+            return self._deny(path, 403, 'Access from your network has been blocked.')
+        if conf('CROWDSEC_BLOCKING') and crowdsec_banned(ip):
+            logger.warning('Blocked IP %s (CrowdSec) -> %s', ip, path)
+            return self._deny(path, 403, 'Access from your network has been blocked for suspicious activity.')
+        # Flood limits only count public IPs. A private/internal address here usually means
+        # NUM_PROXIES isn't set and every visitor looks like nginx - limiting that would
+        # throttle the whole app as one "visitor".
+        if conf('FLOOD_LIMIT_ENABLED') and _is_public(ip):
+            signin = path.startswith(SIGNIN_PATHS) or path.startswith('/' + settings.ADMIN_URL + 'login')
+            bucket, limit = ('signin', conf('FLOOD_SIGNIN_PER_MINUTE')) if signin else ('all', conf('FLOOD_API_PER_MINUTE'))
+            now = int(time.time())
+            if _count_hit(f'flood:{bucket}:{ip}:{now // 60}', 60) > limit:
+                retry = 60 - now % 60
+                logger.warning('Flood limit (%s, %s/min) hit by %s', bucket, limit, ip)
+                resp = self._deny(path, 429, f'Too many requests. Please wait {retry} seconds and try again.')
+                resp['Retry-After'] = str(retry)
+                return resp
+        return None
+
+    @staticmethod
+    def _deny(path, status, message):
+        if path.startswith('/api/'):
+            return JsonResponse({'success': False, 'status': 'error', 'error': message, 'message': message}, status=status)
+        return HttpResponse(message, status=status, content_type='text/plain; charset=utf-8')

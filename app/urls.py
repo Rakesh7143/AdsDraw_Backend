@@ -10,10 +10,11 @@ from .admin_activity import (
     admin_settings,
 )
 from .admin_users import (
-    admin_admins, admin_change_own_password, admin_create_user, admin_referrals_overview, admin_reset_link, admin_set_password,
+    admin_admins, admin_change_own_password, admin_create_user, admin_delete_own_account, admin_referrals_overview, admin_reset_link, admin_set_password,
     admin_user_detail, manage_users_api, password_reset_page,
 )
 from .presence import admin_live_users, presence_ping
+from .ad_ssv import admob_ssv_callback
 from .notifications import admin_notifications, mark_read, my_notifications, my_unread_count
 from .analytics import admin_analytics
 from .admin_winners import admin_winners
@@ -65,6 +66,8 @@ urlpatterns  = [
      # Ad endpoints
     path('api/ads/check-limit/', check_ad_limit, name='check_ad_limit'),
     path('api/ads/record-watch/', record_ad_watch, name='record_ad_watch'),
+    # Google calls this after a rewarded ad (AdMob server-side verification). Set it in the AdMob console.
+    path('api/ads/ssv/', admob_ssv_callback, name='admob_ssv_callback'),
     
     # Dashboard & Stats
     path('api/dashboard/stats/', get_dashboard_stats, name='dashboard_stats'),
@@ -76,6 +79,7 @@ urlpatterns  = [
     path('api/admin/users/', manage_users_api, name='manage_users_api'),
     path('api/admin/admins/', admin_admins, name='admin_admins'),
     path('api/admin/admins/me/password/', admin_change_own_password, name='admin_change_own_password'),
+    path('api/admin/admins/me/delete/', admin_delete_own_account, name='admin_delete_own_account'),
     path('api/admin/users/create/', admin_create_user, name='admin_create_user'),
     path('api/admin/users/<int:user_id>/', admin_user_detail, name='admin_user_detail'),
     path('api/admin/users/<int:user_id>/set-password/', admin_set_password, name='admin_set_password'),

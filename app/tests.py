@@ -287,6 +287,7 @@ class DrawTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
 
+@override_settings(MEDIA_ROOT=__import__("tempfile").mkdtemp())  # never write test files into the real media folder
 class WithdrawalTests(BaseTestCase):
     def setUp(self):
         super().setUp()
@@ -2015,3 +2016,425 @@ class AdminWinnersTests(BaseTestCase):
         top = self.api.get('/api/admin/winners/?view=top').data['items']
         self.assertEqual((top[0]['username'], top[0]['wins'], top[0]['total']), ('alpha', 2, 200.0))
         self.assertEqual(self.as_user(self.a).get('/api/admin/winners/').status_code, 403)
+
+
+class AxesLoginLockoutTests(BaseTestCase):
+    """django-axes: wrong passwords are counted per account, on the app login and the Django admin website."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = make_user('locky', email='locky@example.com')
+
+    def login(self, login_input, password):
+        return self.client.post('/api/auth/login/', {'login_input': login_input, 'password': password}, format='json')
+
+    def test_lock_follows_the_account_not_the_typed_name(self):
+        for _ in range(4):
+            self.assertEqual(self.login('locky', 'wrong').status_code, 401)
+        self.assertEqual(self.login('locky', 'wrong').status_code, 429)  # the 5th wrong password locks it
+        cache.clear()  # drop the app's own per-identifier lock + rate limits: only axes remains
+        # Switching to the email (a different identifier) must not get around the lock.
+        res = self.login('locky@example.com', STRONG_PASSWORD)
+        self.assertEqual(res.status_code, 429)
+        self.assertIn('Too many failed attempts', res.json()['message'])
+        self.assertEqual(res['Retry-After'], '900')
+
+    def test_successful_login_resets_the_count(self):
+        for _ in range(3):
+            self.login('locky', 'wrong')
+        self.assertEqual(self.login('locky', STRONG_PASSWORD).status_code, 200)
+        cache.clear()  # reset the 7/min login rate limit; axes keeps its own count in the database
+        for _ in range(4):
+            self.login('locky', 'wrong')
+        self.assertEqual(self.login('locky', STRONG_PASSWORD).status_code, 200)
+
+    def test_other_accounts_are_not_affected(self):
+        make_user('neighbour')
+        for _ in range(5):
+            self.login('locky', 'wrong')
+        self.assertEqual(self.login('neighbour', STRONG_PASSWORD).status_code, 200)
+
+    def test_unknown_account_still_fails_normally(self):
+        self.assertEqual(self.login('nobody_here', 'whatever').status_code, 401)
+
+    def test_django_admin_site_login_is_locked_too(self):
+        from django.conf import settings as dj_settings
+        from django.test import Client
+        CustomUser.objects.create_superuser(username='siteboss', email='sb@example.com', password=STRONG_PASSWORD)
+        url = '/' + dj_settings.ADMIN_URL + 'login/'
+        browser = Client()
+        for _ in range(5):
+            browser.post(url, {'username': 'siteboss', 'password': 'wrong'})
+        res = browser.post(url, {'username': 'siteboss', 'password': STRONG_PASSWORD})
+        self.assertEqual(res.status_code, 429)
+
+
+class AdminIPAllowlistTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.boss = CustomUser.objects.create_superuser(username='ipboss', email='ip@example.com', password=STRONG_PASSWORD)
+
+    @override_settings(ADMIN_API_ALLOWED_IPS=['10.0.0.0/8', '203.0.113.7'])
+    def test_admin_api_only_from_listed_ips(self):
+        api = self.as_user(self.boss)
+        res = api.get('/api/admin/admins/', REMOTE_ADDR='198.51.100.1')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(api.get('/api/admin/admins/', REMOTE_ADDR='10.20.30.40').status_code, 200)
+        self.assertEqual(api.get('/api/admin/admins/', REMOTE_ADDR='203.0.113.7').status_code, 200)
+        # Normal user endpoints are never limited by the admin list.
+        self.assertNotEqual(api.get('/api/app-config/', REMOTE_ADDR='198.51.100.1').status_code, 403)
+
+    @override_settings(ADMIN_SITE_ALLOWED_IPS=['10.0.0.1'])
+    def test_admin_site_hidden_from_other_ips(self):
+        from django.conf import settings as dj_settings
+        from django.test import Client
+        url = '/' + dj_settings.ADMIN_URL + 'login/'
+        self.assertEqual(Client(REMOTE_ADDR='198.51.100.1').get(url).status_code, 404)
+        self.assertEqual(Client(REMOTE_ADDR='10.0.0.1').get(url).status_code, 200)
+
+    def test_no_list_means_no_limit(self):
+        self.assertEqual(self.as_user(self.boss).get('/api/admin/admins/', REMOTE_ADDR='198.51.100.1').status_code, 200)
+
+
+class AdminDeleteOwnAccountTests(BaseTestCase):
+    URL = '/api/admin/admins/me/delete/'
+
+    def setUp(self):
+        super().setUp()
+        self.boss = CustomUser.objects.create_superuser(username='delboss', email='db@example.com', password=STRONG_PASSWORD)
+        self.api = self.as_user(self.boss)
+
+    def test_last_admin_cannot_delete_themself(self):
+        res = self.api.post(self.URL, {'password': STRONG_PASSWORD, 'confirm': 'DELETE'}, format='json')
+        self.assertEqual(res.status_code, 409)
+        self.boss.refresh_from_db()
+        self.assertTrue(self.boss.is_superuser and self.boss.is_active)
+
+    def test_needs_password_and_confirmation(self):
+        CustomUser.objects.create_superuser(username='second', email='s@example.com', password=STRONG_PASSWORD)
+        self.assertEqual(self.api.post(self.URL, {'password': STRONG_PASSWORD, 'confirm': 'nope'}, format='json').status_code, 400)
+        res = self.api.post(self.URL, {'password': 'wrong', 'confirm': 'DELETE'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('password', res.data['errors'])
+        self.boss.refresh_from_db()
+        self.assertTrue(self.boss.is_superuser)
+
+    def test_delete_own_account(self):
+        from .models import AdminAuditLog
+        other = CustomUser.objects.create_superuser(username='second', email='s@example.com', password=STRONG_PASSWORD)
+        victim = make_user('was_blocked')
+        victim.is_active = False
+        victim.blocked_by = self.boss
+        victim.save()
+
+        res = self.api.post(self.URL, {'password': STRONG_PASSWORD, 'confirm': 'delete'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+        self.boss.refresh_from_db()
+        self.assertFalse(self.boss.is_active or self.boss.is_superuser or self.boss.is_staff)
+        self.assertEqual(self.boss.username, f'deleted_{self.boss.pk}')
+        self.assertIsNone(self.boss.email)
+        self.assertFalse(self.boss.has_usable_password())
+        # Users they blocked stay blocked, but any remaining admin may now unblock them.
+        victim.refresh_from_db()
+        self.assertFalse(victim.is_active)
+        self.assertIsNone(victim.blocked_by_id)
+        self.assertTrue(AdminAuditLog.objects.filter(action='admin.delete_self', admin_username='delboss').exists())
+        # The deleted admin can't sign in, and is gone from the admin list.
+        login = self.client.post('/api/auth/login/', {'login_input': 'db@example.com', 'password': STRONG_PASSWORD}, format='json')
+        self.assertEqual(login.status_code, 401)
+        names = {a['username'] for a in self.as_user(other).get('/api/admin/admins/').data['admins']}
+        self.assertEqual(names, {'second'})
+
+    def test_regular_users_cannot_use_it(self):
+        user = make_user('regular')
+        self.assertEqual(self.as_user(user).post(self.URL, {'password': STRONG_PASSWORD, 'confirm': 'DELETE'}, format='json').status_code, 403)
+
+
+class DynamicProtectionSettingsTests(BaseTestCase):
+    """Admin › Settings › Attack protection: changes apply at once, no restart."""
+
+    def setUp(self):
+        super().setUp()
+        self.boss = CustomUser.objects.create_superuser(username='protboss', email='pb@example.com', password=STRONG_PASSWORD)
+        self.admin = self.as_user(self.boss)
+        self.user = make_user('dyn', email='dyn@example.com')
+
+    def save(self, **changes):
+        res = self.admin.put('/api/admin/settings/', {'changes': changes}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        return res
+
+    def login(self, password):
+        return self.client.post('/api/auth/login/', {'login_input': 'dyn', 'password': password}, format='json')
+
+    def test_protection_settings_are_listed_for_admins(self):
+        keys = {s['key'] for s in self.admin.get('/api/admin/settings/').data['settings'] if s['group'] == 'protection'}
+        self.assertTrue({'LOGIN_LOCKOUT_ENABLED', 'LOGIN_LOCKOUT_ATTEMPTS', 'FLOOD_API_PER_MINUTE', 'CROWDSEC_BLOCKING', 'BLOCKED_IPS'} <= keys)
+
+    def test_lockout_attempts_follow_the_setting(self):
+        self.save(LOGIN_LOCKOUT_ATTEMPTS=3)
+        for _ in range(2):
+            self.assertEqual(self.login('wrong').status_code, 401)
+        self.assertEqual(self.login('wrong').status_code, 429)
+
+    def test_lockout_can_be_switched_off(self):
+        self.save(LOGIN_LOCKOUT_ENABLED=False)
+        for _ in range(6):
+            self.assertEqual(self.login('wrong').status_code, 401)
+            cache.delete('throttle_login_127.0.0.1')
+        cache.clear()
+        self.assertEqual(self.login(STRONG_PASSWORD).status_code, 200)
+
+    def test_lock_minutes_in_message(self):
+        self.save(LOGIN_LOCKOUT_ATTEMPTS=3, LOGIN_LOCKOUT_MINUTES=45)
+        for _ in range(3):
+            res = self.login('wrong')
+        self.assertIn('45 minutes', res.json()['message'])
+        self.assertEqual(res['Retry-After'], str(45 * 60))
+
+    def test_flood_limit_follows_the_setting(self):
+        self.save(FLOOD_SIGNIN_PER_MINUTE=5)
+        res = [self.client.post('/api/auth/forgot-password/', {'email': 'x@example.com'}, format='json', REMOTE_ADDR='45.33.20.9') for _ in range(6)]
+        self.assertEqual(res[-1].status_code, 429)
+        self.assertIn('Too many requests. Please wait', res[-1].json()['message'])  # from the flood limiter
+        self.assertTrue(res[-1].has_header('Retry-After'))
+        # Other IPs are not affected.
+        self.assertNotEqual(self.client.post('/api/auth/forgot-password/', {'email': 'x@example.com'}, format='json', REMOTE_ADDR='45.33.20.10').status_code, 429)
+
+    def test_flood_limit_off(self):
+        self.save(FLOOD_LIMIT_ENABLED=False, FLOOD_SIGNIN_PER_MINUTE=5)
+        codes = {self.client.get('/api/app-config/', REMOTE_ADDR='45.33.20.9').status_code for _ in range(8)}
+        self.assertNotIn(429, codes)
+
+    def test_blocked_and_trusted_ips(self):
+        self.save(BLOCKED_IPS='198.51.100.0/24')
+        res = self.client.get('/api/app-config/', REMOTE_ADDR='198.51.100.77')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(self.client.get('/api/app-config/', REMOTE_ADDR='203.0.113.5').status_code, 200)
+        # Trusted wins: un-block one address inside the blocked range.
+        self.save(TRUSTED_IPS='198.51.100.77')
+        self.assertEqual(self.client.get('/api/app-config/', REMOTE_ADDR='198.51.100.77').status_code, 200)
+
+    def test_ip_lists_are_validated_and_tidied(self):
+        bad = self.admin.put('/api/admin/settings/', {'changes': {'BLOCKED_IPS': '1.2.3.4, not-an-ip'}}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn('BLOCKED_IPS', bad.data['errors'])
+        self.save(BLOCKED_IPS='1.2.3.4\n10.0.0.0/8 1.2.3.4')
+        from .security import conf
+        self.assertEqual(conf('BLOCKED_IPS'), '1.2.3.4, 10.0.0.0/8')
+
+    @override_settings(CROWDSEC_LAPI_URL='http://crowdsec:8080', CROWDSEC_BOUNCER_KEY='k')
+    def test_crowdsec_blocking_switch(self):
+        banned = mock.Mock(status_code=200, json=lambda: [{'type': 'ban', 'value': '45.33.10.66'}])
+        with mock.patch('requests.get', return_value=banned) as get:
+            # Switched off (default): CrowdSec isn't even asked.
+            self.assertEqual(self.client.get('/api/app-config/', REMOTE_ADDR='45.33.10.66').status_code, 200)
+            get.assert_not_called()
+            self.save(CROWDSEC_BLOCKING=True)
+            self.assertEqual(self.client.get('/api/app-config/', REMOTE_ADDR='45.33.10.66').status_code, 403)
+        # CrowdSec down -> fail open (nobody blocked).
+        cache.clear()
+        with mock.patch('requests.get', side_effect=ConnectionError('down')):
+            self.assertEqual(self.client.get('/api/app-config/', REMOTE_ADDR='45.33.10.67').status_code, 200)
+
+    def test_settings_changes_are_audited(self):
+        from .models import AdminAuditLog
+        self.save(FLOOD_API_PER_MINUTE=900)
+        self.assertTrue(AdminAuditLog.objects.filter(action='settings.update', summary__contains='FLOOD_API_PER_MINUTE').exists())
+
+    def test_flood_limit_ignores_internal_addresses(self):
+        # e.g. NUM_PROXIES missing: everyone appears as the nginx container's private IP.
+        self.save(FLOOD_SIGNIN_PER_MINUTE=5)
+        codes = {self.client.post('/api/auth/forgot-password/', {'email': 'x@example.com'}, format='json', REMOTE_ADDR='172.18.0.5').status_code for _ in range(8)}
+        self.assertNotIn(429, codes)
+
+
+class AdMobServerSideVerificationTests(BaseTestCase):
+    """Rewards need Google's signed confirmation (AdMob SSV) when ADS_REQUIRE_SERVER_CHECK is on."""
+
+    def setUp(self):
+        super().setUp()
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        pem = self.key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        patcher = mock.patch('app.ad_ssv.get_keys', return_value={'3335741209': pem})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.user = make_user('watcher')
+        self.api = self.as_user(self.user)
+        self.boss = CustomUser.objects.create_superuser(username='ssvboss', email='ssv@example.com', password=STRONG_PASSWORD)
+
+    def require(self, on=True):
+        res = self.as_user(self.boss).put('/api/admin/settings/', {'changes': {'ADS_REQUIRE_SERVER_CHECK': on}}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def callback_query(self, tx='tx1', user_id=None, key_id='3335741209', tamper=False):
+        import base64
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        uid = self.user.pk if user_id is None else user_id
+        message = (f'ad_network=5450213213286189855&ad_unit=1234567890&reward_amount=1&reward_item=Reward'
+                   f'&timestamp=1700000000000&transaction_id={tx}&user_id={uid}')
+        sig = base64.urlsafe_b64encode(self.key.sign(message.encode(), ec.ECDSA(hashes.SHA256()))).decode().rstrip('=')
+        if tamper:
+            message = message.replace('reward_amount=1', 'reward_amount=100')
+        return f'{message}&signature={sig}&key_id={key_id}'
+
+    def google_calls(self, **kw):
+        return self.client.get('/api/ads/ssv/?' + self.callback_query(**kw))
+
+    def watch(self, retry=False):
+        return self.api.post('/api/ads/record-watch/', {'ad_duration': 60, 'is_completed': True, 'retry': retry}, format='json')
+
+    # ── the callback ──
+    def test_valid_callback_is_stored_once(self):
+        from .models import AdRewardVerification
+        self.assertEqual(self.google_calls().status_code, 200)
+        again = self.google_calls()
+        self.assertEqual(again.status_code, 200)
+        self.assertTrue(again.data.get('duplicate'))
+        self.assertEqual(AdRewardVerification.objects.filter(user=self.user).count(), 1)
+
+    def test_forged_or_tampered_callbacks_are_rejected(self):
+        from .models import AdRewardVerification
+        self.assertEqual(self.google_calls(tamper=True).status_code, 403)
+        self.assertEqual(self.google_calls(tx='tx9', key_id='999').status_code, 403)  # unknown key
+        self.assertEqual(self.client.get('/api/ads/ssv/?transaction_id=x&user_id=1').status_code, 403)  # unsigned
+        self.assertFalse(AdRewardVerification.objects.exists())
+
+    # ── rewards ──
+    def test_without_confirmation_no_reward(self):
+        self.require()
+        res = self.watch()
+        self.assertEqual(res.status_code, 202)
+        self.assertTrue(res.data['pending_verification'])
+        self.assertFalse(AdWatch.objects.filter(user=self.user).exists())
+
+    def test_confirmed_ad_is_rewarded_once(self):
+        self.require()
+        self.google_calls(tx='a1')
+        res = self.watch()
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertTrue(res.data['verified'])
+        watch = AdWatch.objects.get(user=self.user)
+        self.assertTrue(watch.ssv_verified)
+        # The same confirmation can't pay twice.
+        self.assertEqual(self.watch().status_code, 202)
+        self.assertEqual(AdWatch.objects.filter(user=self.user).count(), 1)
+
+    def test_late_confirmation_gives_the_reward_and_app_retry_sees_it(self):
+        self.require()
+        self.assertEqual(self.watch().status_code, 202)          # app asks first
+        self.assertEqual(self.watch(retry=True).status_code, 202)  # still waiting
+        self.google_calls(tx='late1')                            # Google's call arrives
+        self.assertTrue(AdWatch.objects.filter(user=self.user, ssv_verified=True).exists())
+        res = self.watch(retry=True)                             # app's next retry learns it worked
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(AdWatch.objects.filter(user=self.user).count(), 1)
+
+    def test_confirmation_for_someone_else_does_not_count(self):
+        other = make_user('other_watcher')
+        self.require()
+        self.google_calls(tx='o1', user_id=other.pk)
+        self.assertEqual(self.watch().status_code, 202)
+
+    def test_old_confirmations_expire(self):
+        from .models import AdRewardVerification
+        self.require()
+        self.google_calls(tx='old1')
+        AdRewardVerification.objects.update(received_at=timezone.now() - timedelta(hours=3))
+        self.assertEqual(self.watch().status_code, 202)
+
+    def test_switch_off_keeps_the_old_behaviour(self):
+        res = self.watch()
+        self.assertEqual(res.status_code, 201)
+        self.assertFalse(res.data['verified'])
+
+    def test_admin_sees_confirmation_status(self):
+        self.google_calls(tx='s1')
+        data = self.as_user(self.boss).get('/api/admin/settings/').data
+        self.assertEqual(data['ad_ssv']['last_24h'], 1)
+        self.assertIsNotNone(data['ad_ssv']['last_received'])
+
+
+@override_settings(MEDIA_ROOT=__import__('tempfile').mkdtemp())
+class PaymentProofNamingTests(BaseTestCase):
+    def test_uploaded_proof_gets_a_random_name(self):
+        import re
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import PaymentProof
+        user = make_user('payee')
+        w = WithdrawalRequest.objects.create(user=user, amount=Decimal('300.00'), status='approved')
+        proof = PaymentProof.objects.create(withdrawal=w, proof_file=SimpleUploadedFile('Screenshot_20260617_222631.jpg', b'x'))
+        self.assertRegex(proof.proof_file.name, r'^payment_proofs/[0-9a-f]{32}\.jpg$')
+        self.assertNotIn('Screenshot', proof.proof_file.name)
+
+
+class NoPersonalDataLeakTests(BaseTestCase):
+    def test_referral_list_does_not_reveal_friends_emails(self):
+        referrer = make_user('inviter', email='inviter@example.com')
+        friend = make_user('friend', email='private.friend@example.com', phone_number='9999999999')
+        Referral.objects.create(referrer=referrer, referred_user=friend)
+        res = self.as_user(referrer).get('/api/referral/referred-users/')
+        self.assertEqual(res.status_code, 200)
+        body = json.dumps(res.data, default=str)
+        self.assertIn('friend', body)
+        self.assertNotIn('private.friend@example.com', body)
+        self.assertNotIn('9999999999', body)
+
+    def test_profile_never_returns_password_hash(self):
+        user = make_user('hashcheck', email='h@example.com')
+        body = json.dumps(self.as_user(user).get('/api/auth/profile/').data, default=str)
+        self.assertNotIn(user.password, body)
+        self.assertNotIn('pbkdf2', body)
+        self.assertNotIn('md5$', body)
+
+
+class ProfessionalErrorMessageTests(BaseTestCase):
+    """Users never see database / queue / Python error text - only a professional message."""
+
+    LEAKY = ('OperationalError', 'connection refused', 'Traceback', 'psycopg', 'redis', 'NoneType',
+             'Given token', 'credentials were not provided', 'line ', '.py')
+
+    def assertClean(self, res, status_code, wanted):
+        self.assertEqual(res.status_code, status_code)
+        self.assertEqual(res['Content-Type'].split(';')[0], 'application/json')
+        body = res.content.decode()
+        for bad in self.LEAKY:
+            self.assertNotIn(bad.lower(), body.lower(), f'leaked "{bad}"')
+        data = json.loads(body)
+        self.assertEqual(data['error'], wanted)
+        self.assertEqual(data['message'], wanted)
+
+    def test_database_outage_shows_busy_message(self):
+        from django.db import OperationalError
+        boom = OperationalError('could not connect to server: Connection refused. Is the server running on host "db" (172.18.0.3)?')
+        with mock.patch('app.account_api.settings_payload', side_effect=boom), self.assertLogs('app.errors', 'ERROR'):
+            res = self.client.get('/api/app-config/')
+        self.assertClean(res, 503, 'Our service is busy right now. Please try again in a moment.')
+
+    def test_code_crash_shows_generic_message(self):
+        with mock.patch('app.account_api.settings_payload', side_effect=AttributeError("'NoneType' object has no attribute 'redis'")), \
+                self.assertLogs('app.errors', 'ERROR'):
+            res = self.client.get('/api/app-config/')
+        self.assertClean(res, 500, 'Something went wrong on our side. Please try again in a moment.')
+
+    def test_expired_or_missing_login(self):
+        self.assertClean(self.client.get('/api/wallet/'), 401, 'Your session has expired. Please log in again.')
+        res = self.client.get('/api/wallet/', HTTP_AUTHORIZATION='Bearer not.a.real.token')
+        self.assertClean(res, 401, 'Your session has expired. Please log in again.')
+
+    def test_no_access_and_not_found(self):
+        user = make_user('plainjoe')
+        self.assertClean(self.as_user(user).get('/api/admin/users/'), 403, 'You don’t have access to this.')
+        self.assertClean(self.client.get('/api/does-not-exist/'), 404, 'We couldn’t find what you were looking for.')
+
+    @override_settings(DEBUG=True)
+    def test_crash_outside_drf_is_clean_even_with_debug_on(self):
+        from django.test import Client
+        with mock.patch('app.security.conf', side_effect=RuntimeError('redis.exceptions.ConnectionError: Error 111')), \
+                self.assertLogs('app.errors', 'ERROR'):
+            res = Client(raise_request_exception=False).get('/api/app-config/')
+        self.assertClean(res, 500, 'Something went wrong on our side. Please try again in a moment.')

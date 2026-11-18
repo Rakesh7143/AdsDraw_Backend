@@ -20,6 +20,9 @@ services:
     environment:
       # Docker always uses the redis container, even if .env leaves REDIS_URL empty for local dev
       REDIS_URL: redis://redis:6379/1
+      # Django asks CrowdSec whether a visitor is banned (admin switch in Settings › Attack protection).
+      # Also put CROWDSEC_BOUNCER_KEY in .env - see SECURITY_SETUP.md.
+      CROWDSEC_LAPI_URL: http://crowdsec:8080
     depends_on:
       - redis
     restart: unless-stopped
@@ -51,8 +54,37 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+    # Keep the access log (read by CrowdSec) from filling the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # CrowdSec: reads nginx's access log, spots attackers (scanners, brute force, known
+  # exploit attempts) and shares/receives a community blocklist. It only DETECTS; the
+  # blocking is done by the firewall bouncer installed on the server - see SECURITY_SETUP.md.
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    container_name: addraw-crowdsec
+    environment:
+      COLLECTIONS: "crowdsecurity/nginx"
+      GID: "${GID-1000}"
+    volumes:
+      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:ro
+      - crowdsec_data:/var/lib/crowdsec/data
+      - crowdsec_config:/etc/crowdsec
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      # Local API for the firewall bouncer on this server only - never public.
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - nginx
+    restart: unless-stopped
 
 volumes:
   redis_data:
   static_volume:
   media_volume:
+  crowdsec_data:
+  crowdsec_config:

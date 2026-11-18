@@ -59,10 +59,14 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'corsheaders',
     'rest_framework_simplejwt.token_blacklist',
+    'axes',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'app.errors.ApiErrorMiddleware',
+    'app.security.AdminIPAllowlistMiddleware',
+    'app.security.AttackProtectionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -71,6 +75,14 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'app.security.MaintenanceMiddleware',
+    # Must be last: turns an axes lock-out into the 429 response.
+    'axes.middleware.AxesMiddleware',
+]
+
+AUTHENTICATION_BACKENDS = [
+    # Checks the lock-out first, then the normal username/password check.
+    'axes.backends.AxesStandaloneBackend',
+    'django.contrib.auth.backends.ModelBackend',
 ]
 
 ROOT_URLCONF = 'project.urls'
@@ -152,6 +164,10 @@ SIMPLE_JWT = {
 }
 
 REST_FRAMEWORK = {
+    # Safety net: an endpoint that forgets @permission_classes requires login instead of being public.
+    'DEFAULT_PERMISSION_CLASSES': ('rest_framework.permissions.IsAuthenticated',),
+    # Crashes (database, queue, bugs) become a professional message; details go to the log only.
+    'EXCEPTION_HANDLER': 'app.errors.api_exception_handler',
     'DEFAULT_AUTHENTICATION_CLASSES': (
         # API is JWT-only. SessionAuthentication made DRF demand a CSRF token
         # whenever the mobile app sent back a session cookie (-> 403 on login).
@@ -364,3 +380,42 @@ if not DEBUG:
 
 # Django admin site lives at a non-default path in production (set ADMIN_URL in .env)
 ADMIN_URL = os.getenv('ADMIN_URL', 'admin/').strip('/') + '/'
+
+# ── Admin IP allow-lists (app/security.py AdminIPAllowlistMiddleware) ─────
+# Comma-separated IPs or ranges (CIDR, e.g. 203.0.113.7,198.51.100.0/24). Empty = no IP limit.
+#   ADMIN_SITE_ALLOWED_IPS -> the Django admin website at ADMIN_URL (other IPs get 404)
+#   ADMIN_API_ALLOWED_IPS  -> /api/admin/... used by the in-app admin console (other IPs get 403).
+#                             Mobile data changes IP often - only set this if admins use fixed IPs (office Wi-Fi / VPN).
+ADMIN_SITE_ALLOWED_IPS = env_list('ADMIN_SITE_ALLOWED_IPS')
+ADMIN_API_ALLOWED_IPS = env_list('ADMIN_API_ALLOWED_IPS')
+
+# ── django-axes: lock an account after repeated wrong passwords ───────────
+# Covers the app login (/api/auth/login/) and the Django admin website. Attempts are
+# counted per account (not per IP), so many users sharing one mobile-network IP are
+# never locked out together. Locked accounts show under "Axes" in the Django admin,
+# and `python manage.py axes_reset_username <name>` unlocks one early.
+# On/off, attempts and minutes are edited by admins in Admin › Settings › Attack protection;
+# the env values below are only the starting defaults.
+LOGIN_LOCKOUT_ATTEMPTS = int(os.getenv('AXES_FAILURE_LIMIT', '5'))
+LOGIN_LOCKOUT_MINUTES = int(os.getenv('AXES_COOLOFF_MINUTES', '15'))
+AXES_ENABLED = env_bool('AXES_ENABLED', True)  # master switch for the whole package (env only)
+AXES_FAILURE_LIMIT = 'app.security.axes_failure_limit'
+AXES_COOLOFF_TIME = 'app.security.axes_cooloff'
+AXES_WHITELIST_CALLABLE = 'app.security.axes_never_lock'
+AXES_LOCKOUT_PARAMETERS = ['username']
+AXES_RESET_ON_SUCCESS = True
+AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False  # retrying while locked doesn't extend the lock
+AXES_DISABLE_ACCESS_LOG = True  # successful logins are already kept in LoginEvent
+AXES_CLIENT_IP_CALLABLE = 'app.security.client_ip'
+AXES_LOCKOUT_CALLABLE = 'app.security.axes_lockout_response'
+AXES_ENABLE_RETRY_AFTER_HEADER = True
+# axes.W006 wants 'ip_address' in the lock-out key. Left out on purpose: many Indian mobile users share one
+# carrier IP, so an IP lock would block innocent people. Per-IP floods are stopped by the DRF 'login'
+# throttle (7/min) and nginx limit_req instead.
+SILENCED_SYSTEM_CHECKS = ['axes.W006']
+
+# ── CrowdSec (admin switch: Admin › Settings › Attack protection) ──────────
+# Django asks CrowdSec's Local API whether a visitor's IP is banned. Create the key with:
+#   docker exec addraw-crowdsec cscli bouncers add django-app
+CROWDSEC_LAPI_URL = os.getenv('CROWDSEC_LAPI_URL', '')
+CROWDSEC_BOUNCER_KEY = os.getenv('CROWDSEC_BOUNCER_KEY', '')

@@ -1,5 +1,6 @@
 from rest_framework import serializers
-from django.contrib.auth import get_user_model
+from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.signals import user_login_failed
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -148,11 +149,25 @@ class LoginSerializer(serializers.Serializer):
             user = User.objects.filter(email__iexact=login_input).first()
         else:
             user = User.objects.filter(username__iexact=login_input).first()
-        
-        if user and user.is_active and user.check_password(password):
-            data['user'] = user
-            return data
-        
+
+        # Through Django's authenticate() so django-axes counts wrong passwords per account
+        # (by the real username, so switching between email and username doesn't reset it)
+        # and refuses a locked account. Needs the plain Django request, not DRF's wrapper.
+        drf_request = self.context.get('request')
+        request = getattr(drf_request, '_request', drf_request)
+        if user:
+            authed = authenticate(request, username=user.get_username(), password=password)
+            if authed is not None:
+                # axes clears the count on Django's login() signal, which a JWT login never sends.
+                from django.conf import settings
+                if getattr(settings, 'AXES_ENABLED', False):
+                    from axes.utils import reset as axes_reset
+                    axes_reset(username=authed.get_username())
+                data['user'] = authed
+                return data
+        elif request is not None:
+            user_login_failed.send(sender=__name__, credentials={'username': login_input}, request=request)
+
         raise serializers.ValidationError("Invalid username/email or password.")
 
 

@@ -182,10 +182,20 @@ def delete_account(request):
     if user.has_usable_password() and not user.check_password(request.data.get('password') or ''):
         return Response({'error': 'Password is incorrect.', 'errors': {'password': ['Incorrect password.']}}, status=400)
     if user.is_superuser:
-        return Response({'error': 'Admin accounts cannot be deleted from the app.'}, status=403)
+        return Response({'error': 'Admins delete their account from Admin › Admins › My account.'}, status=403)
     if WithdrawalRequest.objects.filter(user=user, status__in=('pending', 'approved')).exists():
         return Response({'error': 'You have a withdrawal in progress. Wait until it is paid or rejected.'}, status=400)
 
+    uid = anonymise_account(user)
+    logger.info('User %s deleted their account', uid)
+    return Response({'success': True, 'message': 'Your account has been deleted.'})
+
+
+def anonymise_account(user):
+    """
+    Deletes an account the way the app does it: personal details removed, login blocked,
+    signed out everywhere. Financial records stay (without personal details). Returns the id.
+    """
     with transaction.atomic():
         uid = user.pk
         if user.profile_pic:
@@ -197,13 +207,14 @@ def delete_account(request):
         user.phone_number = None
         user.profile_pic = None
         user.is_active = False
+        user.is_staff = False
+        user.is_superuser = False
         user.set_unusable_password()
         user.save()
         Wallet.objects.filter(user=user).update(upi_id=None, upi_scanner=None)
         LoginEvent.objects.filter(user=user).delete()
         _logout_everywhere(user)
-    logger.info('User %s deleted their account', uid)
-    return Response({'success': True, 'message': 'Your account has been deleted.'})
+    return uid
 
 
 @api_view(['GET'])

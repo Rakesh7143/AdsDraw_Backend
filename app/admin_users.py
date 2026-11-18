@@ -12,7 +12,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.shortcuts import render
 from django.urls import reverse
@@ -589,3 +589,31 @@ def admin_change_own_password(request):
     audit(request, 'admin.password_change', user, f'{user.username} changed their own password', signed_out_others=signed_out)
     refresh = RefreshToken.for_user(user)
     return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
+
+
+@api_view(['POST'])
+@permission_classes(ADMIN)
+def admin_delete_own_account(request):
+    """
+    POST {password, confirm: "DELETE"} — an admin deletes *their own* account (never another admin's).
+    The account is removed the same way a user's is (personal details wiped, login blocked, signed
+    out everywhere). The last remaining admin can't do this, so the console is never left without one.
+    Users this admin blocked stay blocked, but any admin can now unblock them.
+    """
+    from .account_api import anonymise_account
+    user = request.user
+    if (request.data.get('confirm') or '').strip().upper() != 'DELETE':
+        return _err('Type DELETE to confirm.', errors={'confirm': ['Type DELETE to confirm.']})
+    if user.has_usable_password() and not user.check_password(request.data.get('password') or ''):
+        return _err('Password is incorrect.', errors={'password': ['Incorrect password.']})
+    username = user.username
+    with transaction.atomic():
+        # Lock the admin rows so two admins deleting at the same moment can't leave zero admins.
+        admins = list(User.objects.select_for_update().filter(is_superuser=True, is_active=True).values_list('pk', flat=True))
+        if not any(pk != user.pk for pk in admins):
+            return _err('You are the only admin. Add another admin first, then you can delete your account.', 409)
+        audit(request, 'admin.delete_self', user, f'{username} deleted their own admin account', username=username, email=user.email)
+        released = User.objects.filter(blocked_by=user).update(blocked_by=None)
+        anonymise_account(user)
+    logger.info('Admin %s deleted their own account (%s blocked users released to other admins)', username, released)
+    return Response({'success': True, 'message': 'Your admin account has been deleted.'})
