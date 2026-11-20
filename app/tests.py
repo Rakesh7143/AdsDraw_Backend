@@ -1195,7 +1195,8 @@ class PresenceAndLiveUsersTests(BaseTestCase):
         self.assertIn('logged_in_users', data)
 
 
-@override_settings(**TEST_SETTINGS, GAME_DAILY_COIN_CAP=60, GAME_GOAL_REWARDS_PER_DAY=1)
+@override_settings(**TEST_SETTINGS, GAME_DAILY_COINS_MIN=100, GAME_DAILY_COINS_MAX=100, GAME_FIRST_WIN_COINS=40,
+                   GAME_WIN_COINS_MIN=5, GAME_WIN_COINS_MAX=30, GAME_PLAYTIME_BONUS_COINS=10)
 class MiniGamesTests(BaseTestCase):
     def setUp(self):
         super().setUp()
@@ -1240,33 +1241,71 @@ class MiniGamesTests(BaseTestCase):
         self.assertLessEqual(s.duration, 40)
         self.assertLess(r.data['score'], 1000)   # score clamped to a believable rate
 
-    def test_goal_reward_big_once_a_day_then_small(self):
+    def test_first_win_of_the_day_pays_40_once_then_5_to_30(self):
         r1 = self.play(goal_met=True)
-        self.assertTrue(30 <= r1.data['coins']['goal'] <= 50)
-        r2 = self.play(goal_met=True)
-        self.assertTrue(1 <= r2.data['coins']['goal'] <= 3)
+        self.assertEqual(r1.data['coins']['goal'], 40)
+        self.assertTrue(r1.data['first_win'])
+        for _ in range(2):
+            r = self.play(goal_met=True)
+            self.assertTrue(5 <= r.data['coins']['goal'] <= 30, r.data['coins'])
+            self.assertFalse(r.data['first_win'])
 
-    def test_replaying_an_easier_stage_gives_only_the_small_reward(self):
-        with override_settings(GAME_GOAL_REWARDS_PER_DAY=5):
-            self.assertGreaterEqual(self.play(goal_met=True).data['coins']['goal'], 30)   # stage 1 -> 2
-            start = self.start(mode='new').data                                          # back to stage 1
-            self.assertEqual((start['stage'], start['goal_coins']), (1, [1, 3]))
-            r = self.play(goal_met=True, mode='new')
-            self.assertLessEqual(r.data['coins']['goal'], 3)
+    def test_first_win_bonus_is_once_a_day_across_all_games(self):
+        self.assertEqual(self.play(slug='sixer-storm', goal_met=True).data['coins']['goal'], 40)
+        r = self.play(slug='dune-drift-derby', goal_met=True)
+        self.assertLessEqual(r.data['coins']['goal'], 30)
+
+    def test_nothing_ever_pays_more_than_40(self):
+        from .games import TOKEN_VALUES, _coin_plan
+        self.assertLessEqual(max(v for v, _ in TOKEN_VALUES), 10)          # pickups stay small
+        for _ in range(200):
+            self.assertTrue(all(t['value'] <= 10 for t in _coin_plan(100)))
+        for _ in range(4):
+            self.assertLessEqual(self.play(goal_met=True).data['coins']['goal'], 40)
 
     def test_goal_too_fast_is_rejected(self):
         r = self.play(seconds=8, goal_met=True)
         self.assertEqual(r.data['coins']['goal'], 0)
         self.assertFalse(r.data['goal_met'])
 
-    def test_daily_cap(self):
-        for slug in ('sixer-storm', 'dune-drift-derby', 'throttle-trail', 'feather-glide', 'hoop-blitz'):
-            r = self.play(slug=slug, goal_met=True)
+    @override_settings(GAME_WIN_COINS_MIN=30, GAME_WIN_COINS_MAX=30)
+    def test_daily_limit_stops_all_coins(self):
+        got = [self.play(slug=slug, goal_met=True).data for slug in ('sixer-storm', 'dune-drift-derby', 'throttle-trail', 'feather-glide')]
+        self.assertEqual([g['coins']['goal'] for g in got], [40, 30, 30, 0])   # 40 + 30 + 30 = the 100 limit
+        self.assertTrue(got[2]['daily_cap_reached'])
         data = self.c.get('/api/games/').data
-        self.assertEqual(data['today']['earned'], 60)
-        self.assertEqual(data['wallet']['coins'], 60)
-        self.assertTrue(r.data['daily_cap_reached'])
-        self.assertEqual(self.start().data['plan'], [])  # no tokens once capped
+        self.assertEqual(data['wallet']['coins'], 100)
+        self.assertFalse(data['today']['coins_open'])
+        self.assertEqual(self.start().data['plan'], [])  # no tokens once the day is done
+        r = self.play(seconds=1200, plan=[{'id': 0, 'at': 60, 'value': 10}], collected=[0])
+        self.assertEqual(r.data['coins']['total'], 0)    # pickups and play-time bonus are inside the limit too
+
+    def test_player_never_sees_the_limit_or_todays_total(self):
+        leaks = ('limit', 'cap', 'earned', 'room', 'goal_coins', 'goal_reward_left_today')
+        home = self.c.get('/api/games/').data
+        start = self.start().data
+        fin = self.play(goal_met=True).data
+
+        def keys(obj):
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    yield k
+                    yield from keys(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    yield from keys(v)
+        for payload in (home, start, fin):
+            self.assertFalse(set(keys(payload)) & set(leaks), set(keys(payload)) & set(leaks))
+        self.assertEqual(set(home['today']), {'coins_open', 'first_win_open', 'seconds_played'})
+
+    def test_hidden_limit_is_per_player_per_day_and_in_range(self):
+        from datetime import date
+        from .games import daily_limit
+        with override_settings(GAME_DAILY_COINS_MIN=80, GAME_DAILY_COINS_MAX=100):
+            values = {daily_limit(uid, date(2026, 11, 20)) for uid in range(1, 200)}
+            self.assertTrue(all(80 <= v <= 100 for v in values))
+            self.assertGreater(len(values), 5)                                  # differs between players
+            self.assertEqual(daily_limit(7, date(2026, 11, 20)), daily_limit(7, date(2026, 11, 20)))  # stable all day
 
     def test_finish_only_once(self):
         from .models import GameSession
@@ -1291,7 +1330,7 @@ class MiniGamesTests(BaseTestCase):
         coins = 0
         for _ in range(4):   # 4 x 20 min (the per-play maximum) = 80 min
             coins += self.play(seconds=1200).data['coins']['bonus']
-        self.assertEqual(coins, 50)
+        self.assertEqual(coins, 10)
 
     def test_stage_continue_and_new_game(self):
         self.assertEqual(self.play(goal_met=True).data['stage'], 2)
@@ -1364,7 +1403,8 @@ class MiniGamesTests(BaseTestCase):
         self.assertEqual((d['totals']['plays'], cricket['plays'], cricket['best_score'], cricket['recent_scores']), (1, 1, 12, [12]))
 
 
-@override_settings(**TEST_SETTINGS, GAME_DAILY_COIN_CAP=60, GAME_GOAL_REWARDS_PER_DAY=1)
+@override_settings(**TEST_SETTINGS, GAME_DAILY_COINS_MIN=100, GAME_DAILY_COINS_MAX=100, GAME_FIRST_WIN_COINS=40,
+                   GAME_WIN_COINS_MIN=5, GAME_WIN_COINS_MAX=30, GAME_PLAYTIME_BONUS_COINS=10)
 class AdminGamesTests(BaseTestCase):
     def setUp(self):
         super().setUp()
@@ -1727,7 +1767,20 @@ class DrawTimingSettingsTests(BaseTestCase):
         self.assertFalse(picking_open(timezone.make_aware(dt.combine(day, t(15, 30)), tz)))
         cfg = self.client.get('/api/app-config/').data['rules']
         self.assertEqual(cfg['pick_close_time'], '15:30')
-        self.assertEqual(cfg['auto_draw_time'], '15:40')
+        self.assertEqual(cfg['result_time'], '15:40')
+        self.assertNotIn('auto_draw', cfg)          # how results are announced is not public
+
+    def test_results_never_reveal_how_the_number_was_chosen(self):
+        from .models import Result
+        Result.objects.create(date=timezone.localdate() - timedelta(days=1), winning_number=7, status='announced',
+                              source='auto_random', prize_pool=Decimal('1500'))
+        user = CustomUser.objects.create_user(username='res_u', email='res@example.com', password=STRONG_PASSWORD)
+        api = APIClient()
+        api.force_authenticate(user)
+        for row in api.get('/api/results/history/').data['results']:
+            self.assertNotIn('method', row)
+        day = (timezone.localdate() - timedelta(days=1)).isoformat()
+        self.assertNotIn('method', api.get(f'/api/winners/day/?date={day}').data)
 
     def test_auto_draw_cannot_be_before_result_time(self):
         res = self.api.put('/api/admin/settings/', {'changes': {
@@ -1860,23 +1913,31 @@ class RetentionResetAndDynamicSettingsTests(BaseTestCase):
 
     def test_reset_all_settings(self):
         from app.security import conf
-        self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COIN_CAP': 150, 'MAINTENANCE_MODE': True, 'APP_VERSION_NAME': '2.0.0'}}, format='json')
+        self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COINS_MAX': 150, 'MAINTENANCE_MODE': True, 'APP_VERSION_NAME': '2.0.0'}}, format='json')
         listed = {c['key'] for c in self.api.get('/api/admin/settings/reset/').data['customized']}
-        self.assertEqual(listed, {'GAME_DAILY_COIN_CAP', 'MAINTENANCE_MODE', 'APP_VERSION_NAME'})
+        self.assertEqual(listed, {'GAME_DAILY_COINS_MAX', 'MAINTENANCE_MODE', 'APP_VERSION_NAME'})
         self.assertEqual(self.api.post('/api/admin/settings/reset/', {'confirm': 'nope'}, format='json').status_code, 400)
         res = self.api.post('/api/admin/settings/reset/', {'confirm': 'RESET'}, format='json')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(set(res.data['reset']), listed)
-        self.assertEqual(conf('GAME_DAILY_COIN_CAP'), 60)
+        self.assertEqual(conf('GAME_DAILY_COINS_MAX'), 100)
         self.assertFalse(conf('MAINTENANCE_MODE'))
         self.assertEqual(self.api.get('/api/admin/settings/reset/').data['customized'], [])
 
-    def test_dynamic_coin_cap_and_app_version(self):
+    def test_dynamic_coin_limit_and_app_version(self):
         from app.games import _today_stats
-        self.assertEqual(_today_stats(self.user)['cap'], 60)
-        self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COIN_CAP': 120, 'APP_VERSION_NAME': '1.0.9'}}, format='json')
-        self.assertEqual(_today_stats(self.user)['cap'], 120)
+        self.assertTrue(80 <= _today_stats(self.user)['limit'] <= 100)
+        self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COINS_MIN': 120, 'GAME_DAILY_COINS_MAX': 120, 'APP_VERSION_NAME': '1.0.9'}}, format='json')
+        self.assertEqual(_today_stats(self.user)['limit'], 120)
         self.assertEqual(self.client.get('/api/app-config/').data['app_version'], '1.0.9')
+
+    def test_coin_ranges_must_be_low_to_high(self):
+        r = self.api.put('/api/admin/settings/', {'changes': {'GAME_DAILY_COINS_MIN': 150}}, format='json')   # above max 100
+        self.assertEqual(r.status_code, 400)
+        r = self.api.put('/api/admin/settings/', {'changes': {'GAME_WIN_COINS_MIN': 20, 'GAME_WIN_COINS_MAX': 10}}, format='json')
+        self.assertEqual(r.status_code, 400)
+        r = self.api.put('/api/admin/settings/', {'changes': {'GAME_FIRST_WIN_COINS': 41}}, format='json')    # 40 is the ceiling
+        self.assertEqual(r.status_code, 400)
 
 
 class NotificationsRiskAnalyticsTests(BaseTestCase):
@@ -2961,3 +3022,111 @@ class LegalPagesTests(TestCase):
         for name in ('privacy.json', 'terms.json'):
             self.assertEqual((src / name).read_text(encoding='utf-8'), (app_dir / name).read_text(encoding='utf-8'),
                              f'{name} is out of date in the app - run `npm run sync:legal`')
+
+
+class CacheSyncTests(TestCase):
+    """Writes anywhere (API, admin, Django admin, scripts) must drop the cached copy after COMMIT."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = CustomUser.objects.create_user(username='cachey', email='cachey@example.com', password='Pass1234!x')
+        from .cache_keys import CacheKeys
+        self.pk = CacheKeys.profile(self.user.pk)
+        self.dk = CacheKeys.dashboard(self.user.pk)
+
+    def _prime(self):
+        cache.set(self.pk, {'first_name': 'old'}, 300)
+        cache.set(self.dk, {'balance': '0'}, 300)
+
+    def test_user_save_drops_profile_and_dashboard_after_commit(self):
+        self._prime()
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            self.user.first_name = 'New'
+            self.user.save()
+            self.assertIsNotNone(cache.get(self.pk), 'must not drop before COMMIT (stale re-fill race)')
+        self.assertTrue(callbacks)
+        self.assertIsNone(cache.get(self.pk))
+        self.assertIsNone(cache.get(self.dk))
+
+    def test_last_login_only_save_keeps_cache(self):
+        self._prime()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.user.last_login = timezone.now()
+            self.user.save(update_fields=['last_login'])
+        self.assertIsNotNone(cache.get(self.pk))
+
+    def test_wallet_change_drops_user_cache(self):
+        from .models import Wallet
+        wallet, _ = Wallet.objects.get_or_create(user=self.user)
+        self._prime()
+        with self.captureOnCommitCallbacks(execute=True):
+            wallet.upi_id = 'new@upi'
+            wallet.save()
+        self.assertIsNone(cache.get(self.pk))
+        self.assertIsNone(cache.get(self.dk))
+
+    def test_account_deletion_drops_cached_upi(self):
+        from .account_api import anonymise_account
+        self._prime()
+        with self.captureOnCommitCallbacks(execute=True):
+            anonymise_account(self.user)
+        self.assertIsNone(cache.get(self.pk))
+
+    def test_cache_outage_never_breaks_a_write(self):
+        self._prime()
+        with mock.patch('app.cache_sync.cache.delete_many', side_effect=ConnectionError('redis down')):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.user.first_name = 'Still saved'
+                self.user.save()
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, 'Still saved')
+
+
+class IpLocationTests(TestCase):
+    """IP -> city: real client IPs are located; in development a private IP maps to this machine's IP."""
+
+    def test_public_ip_is_used_as_is(self):
+        from .geo import locatable_ip
+        self.assertEqual(locatable_ip('49.36.0.1'), '49.36.0.1')
+
+    @override_settings(DEBUG=False)
+    def test_production_never_guesses_for_private_ips(self):
+        from .geo import locatable_ip
+        for ip in ('127.0.0.1', '10.0.0.5', '192.168.1.9', None):
+            self.assertIsNone(locatable_ip(ip))
+
+    @override_settings(DEBUG=True)
+    def test_development_maps_localhost_to_this_machine(self):
+        from . import geo
+        with mock.patch.object(geo, '_dev_ip', None), mock.patch.dict('os.environ', {'GEOIP_DEV_PUBLIC_IP': '49.36.0.1'}):
+            self.assertEqual(geo.locatable_ip('127.0.0.1'), '49.36.0.1')
+
+    @override_settings(DEBUG=True)
+    def test_sign_in_from_localhost_saves_a_city_in_development(self):
+        from . import geo
+        from .models import UserLocation
+        user = CustomUser.objects.create_user(username='geo_u', email='geo@example.com', password='Pass1234!x')
+        found = {'city': 'Mangaluru', 'region': 'Karnataka', 'country': 'India', 'country_code': 'IN'}
+        with mock.patch.object(geo, '_dev_ip', '49.36.0.1'), mock.patch.object(geo, 'lookup_ip', return_value=found):
+            geo.update_ip_location(user, '127.0.0.1')
+        loc = UserLocation.objects.get(user=user)
+        self.assertEqual((loc.ip, loc.ip_city, loc.ip_region), ('49.36.0.1', 'Mangaluru', 'Karnataka'))
+
+
+class PlayerFacingResultPrivacyTests(TestCase):
+    """No endpoint a player can call says how a winning number was chosen."""
+
+    def test_winner_endpoints_hide_the_draw_source(self):
+        from .models import Result, Winner
+        user = CustomUser.objects.create_user(username='src_u', email='src@example.com', password=STRONG_PASSWORD)
+        r = Result.objects.create(date=timezone.localdate() - timedelta(days=1), winning_number=9, status='announced',
+                                  source='auto_random', announced_by='auto', prize_pool=Decimal('1500'))
+        w = Winner.objects.create(user=user, result=r, winning_number=9, prize_amount=Decimal('1500'), credited=True)
+        api = APIClient()
+        api.force_authenticate(user)
+        bodies = [api.get('/api/winners/top/').content, api.get(f'/api/winners/{w.pk}/').content,
+                  api.get('/api/results/history/').content, api.get('/api/app-config/').content]
+        for body in bodies:
+            text = body.decode()
+            for leak in ('auto_random', '"source"', 'result_source', 'announced_by', 'auto_draw', 'Random draw', 'Set by admin'):
+                self.assertNotIn(leak, text)

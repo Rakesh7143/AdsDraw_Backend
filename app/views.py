@@ -1780,7 +1780,6 @@ def get_winning_number_history(limit=30):
             history.append({
                 'winning_number': result.winning_number,
                 'date': result.date.strftime('%d %b'),
-                'source': result.source,
                 'full_date': result.date.strftime('%d %b %Y'),
                 'prize_pool': float(result.prize_pool),
                 'total_winners': result.total_winners,
@@ -1892,7 +1891,6 @@ def winner_details_api(request, winner_id):
                 'credited_at': winner.credited_at.strftime('%d %b %Y %H:%M') if winner.credited_at else None,
                 'created_at': winner.created_at.strftime('%d %b %Y %H:%M'),
                 'result_date': winner.result.date.strftime('%d %b %Y'),
-                'result_source': winner.result.source,
                 'user_total_wins': user_wins,
                 'user_total_earned': float(user_total_earned),
             }

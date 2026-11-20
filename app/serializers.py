@@ -183,10 +183,11 @@ class UserProfileSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'first_name', 'last_name', 'username', 'email',
             'phone_number', 'profile_pic', 'referral_id', 'upi_id', 'upi_scanner_url', 'is_admin', 'email_updates',
+            'date_joined',
         ]
         # email is verified by OTP at signup and referral_id is linked to referred
         # users, so neither may be changed through the profile endpoint.
-        read_only_fields = ['id', 'email', 'referral_id']
+        read_only_fields = ['id', 'email', 'referral_id', 'date_joined']
 
     def validate_phone_number(self, value):
         value = (value or '').strip() or None

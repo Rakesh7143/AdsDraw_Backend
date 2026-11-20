@@ -16,6 +16,15 @@ from decimal import Decimal
 
 from dotenv import load_dotenv
 
+# Verify outgoing HTTPS (Google sign-in keys, AdMob SSV keys, update_geoip...) against the operating
+# system's certificate store instead of Python's bundled list. Certificates are still fully checked;
+# this only fixes machines where an antivirus/proxy certificate lives in the Windows store.
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -225,6 +234,12 @@ if REDIS_URL:
             "LOCATION": REDIS_URL,
             "OPTIONS": {
                 "CLIENT_CLASS": "django_redis.client.DefaultClient",
+                # A slow/hung Redis must not hang requests: fail fast, then reads fall back to the DB.
+                "SOCKET_CONNECT_TIMEOUT": 2,
+                "SOCKET_TIMEOUT": 2,
+                "CONNECTION_POOL_KWARGS": {"max_connections": 50, "retry_on_timeout": True, "health_check_interval": 30},
+                # Deliberately NOT "IGNORE_EXCEPTIONS": rate limits, login lockouts and ad-reward
+                # claim counters also live in Redis and must fail closed, not silently switch off.
             },
             "KEY_PREFIX": "ADDRAW",
         }
@@ -297,7 +312,7 @@ REFERRAL_FIRST_WITHDRAWAL_BONUS = Decimal('500.00')
 REFERRAL_LINK_WINDOW_HOURS = 24
 
 # Game rules
-DEFAULT_PRIZE_POOL = Decimal('150.00')
+DEFAULT_PRIZE_POOL = Decimal('1500.00')
 DAILY_AD_LIMIT = 2                  # ads required before the normal daily pick
 ADS_PER_EXTRA_CHANCE = 2            # ads required to unlock each spin-wheel extra pick
 MIN_SECONDS_BETWEEN_ADS = 30        # server-side guard against scripted ad "watches"
@@ -316,10 +331,14 @@ MIN_WITHDRAWAL_AMOUNT = Decimal('300.00')
 # Mini games & coins (app/games.py). The server decides every coin; the app only reports play.
 GAME_COINS_PER_BLOCK = 1000                       # coins needed for one conversion
 GAME_RUPEES_PER_BLOCK = Decimal('10.00')          # 1000 coins = Rs 10 into the wallet
-GAME_DAILY_COIN_CAP = int(os.getenv('GAME_DAILY_COIN_CAP', 60))        # max gameplay coins per user per day
-GAME_GOAL_REWARDS_PER_DAY = int(os.getenv('GAME_GOAL_REWARDS_PER_DAY', 1))  # big "goal" rewards per game per day
+# Each player gets a hidden daily limit between MIN and MAX; wins, pickups and the bonus all count toward it.
+GAME_DAILY_COINS_MIN = int(os.getenv('GAME_DAILY_COINS_MIN', 80))
+GAME_DAILY_COINS_MAX = int(os.getenv('GAME_DAILY_COINS_MAX', 100))
+GAME_FIRST_WIN_COINS = int(os.getenv('GAME_FIRST_WIN_COINS', 40))   # first win of the day, once
+GAME_WIN_COINS_MIN = int(os.getenv('GAME_WIN_COINS_MIN', 5))        # every later win: random MIN..MAX
+GAME_WIN_COINS_MAX = int(os.getenv('GAME_WIN_COINS_MAX', 30))
 GAME_PLAYTIME_BONUS_MINUTES = int(os.getenv('GAME_PLAYTIME_BONUS_MINUTES', 60))
-GAME_PLAYTIME_BONUS_COINS = int(os.getenv('GAME_PLAYTIME_BONUS_COINS', 50))  # once per day, on top of the cap
+GAME_PLAYTIME_BONUS_COINS = int(os.getenv('GAME_PLAYTIME_BONUS_COINS', 10))  # once a day, inside the daily limit
 
 # Registration / anti-abuse
 # Old one-step /api/auth/register/ endpoint skips email OTP. Keep disabled unless a client still needs it.

@@ -1,9 +1,12 @@
 """
 User location for the admin profile view: city, state and country.
 
-* IP location: looked up on our own server from MaxMind's free GeoLite2-City database
-  (settings.GEOIP_DB_PATH, installed with `python manage.py update_geoip`). No IP address is
-  sent to anyone. Without the database file, IP location is simply left empty.
+* IP location: looked up on our own server from a free city database (MaxMind GeoLite2 or
+  DB-IP Lite, settings.GEOIP_DB_PATH, installed with `python manage.py update_geoip`). No user IP
+  address is sent to anyone. Without the database file, IP location is simply left empty.
+* Development: the phone reaches runserver through `adb reverse`, so every request comes from
+  127.0.0.1. With DEBUG on, a private IP is replaced by this computer's public IP (the phone is
+  next to it), from GEOIP_DEV_PUBLIC_IP or looked up once. Never happens in production.
 * Phone location: the app sends only the place names from the phone's reverse geocoder
   (never coordinates), and only if the user allowed location access.
 
@@ -21,6 +24,7 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 IP_REFRESH = timedelta(hours=12)   # re-check the same IP at most twice a day
+_dev_ip = None                     # cached public IP of this dev machine
 _reader = None
 _reader_mtime = None
 _lock = threading.Lock()
@@ -56,6 +60,31 @@ def is_public_ip(ip):
     return addr.is_global
 
 
+def _dev_public_ip():
+    """DEBUG only: this computer's public IP (env GEOIP_DEV_PUBLIC_IP, else asked once from ipify)."""
+    global _dev_ip
+    if _dev_ip is None:
+        _dev_ip = os.getenv('GEOIP_DEV_PUBLIC_IP', '').strip()
+        if not _dev_ip:
+            try:
+                import requests
+                _dev_ip = requests.get('https://api.ipify.org', timeout=3).text.strip()
+            except Exception:
+                _dev_ip = ''
+        if not is_public_ip(_dev_ip):
+            _dev_ip = ''
+    return _dev_ip or None
+
+
+def locatable_ip(ip):
+    """The IP to look up: the client's if public; in DEBUG, a private one maps to this machine's."""
+    if ip and is_public_ip(ip):
+        return ip
+    if settings.DEBUG:
+        return _dev_public_ip()
+    return None
+
+
 def lookup_ip(ip):
     """{city, region, country, country_code} for a public IP, or None."""
     if not ip or not is_public_ip(ip):
@@ -81,7 +110,8 @@ def update_ip_location(user, ip):
     """Refresh the user's IP location if the IP changed or the last look-up is old."""
     try:
         from .models import UserLocation
-        if not ip or not is_public_ip(ip):
+        ip = locatable_ip(ip)
+        if not ip:
             return
         loc = UserLocation.objects.filter(user=user).first()
         now = timezone.now()

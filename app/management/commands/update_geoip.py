@@ -1,12 +1,18 @@
 """
-Install or refresh MaxMind's free GeoLite2-City database (IP -> city/state/country).
+Install or refresh the IP -> city/state/country database used for user locations.
 
-  python manage.py update_geoip                 # download with MAXMIND_ACCOUNT_ID + MAXMIND_LICENSE_KEY
-  python manage.py update_geoip --file X.tar.gz # or install a file you downloaded yourself (.tar.gz or .mmdb)
+  python manage.py update_geoip                 # MaxMind GeoLite2 if MAXMIND_* keys are set,
+                                                #   otherwise DB-IP "IP to City Lite" (free, no account)
+  python manage.py update_geoip --file X.tar.gz # or install a file you downloaded yourself (.tar.gz, .gz or .mmdb)
 
-Get a free key at https://www.maxmind.com/en/geolite2/signup (Account › Manage license keys).
-MaxMind updates GeoLite2 twice a week; running this weekly (cron / Task Scheduler) is plenty.
+Both are lookups on OUR server: no user IP is ever sent anywhere.
+* MaxMind: free key at https://www.maxmind.com/en/geolite2/signup. Updated twice a week.
+* DB-IP Lite: https://db-ip.com/db/download/ip-to-city-lite, CC BY 4.0 (credit "IP Geolocation by DB-IP"
+  is shown in the admin console). Updated monthly.
+Running this weekly (cron / Task Scheduler) is plenty.
 """
+import datetime
+import gzip
 import io
 import os
 import shutil
@@ -18,6 +24,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 URL = 'https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz'
+DBIP_URL = 'https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz'
 
 
 class Command(BaseCommand):
@@ -38,14 +45,14 @@ class Command(BaseCommand):
                 data = f.read()
         else:
             acc, key = settings.MAXMIND_ACCOUNT_ID, settings.MAXMIND_LICENSE_KEY
-            if not (acc and key):
-                raise CommandError('Set MAXMIND_ACCOUNT_ID and MAXMIND_LICENSE_KEY in .env (free at maxmind.com), '
-                                   'or pass --file with a downloaded GeoLite2-City file.')
-            self.stdout.write('Downloading GeoLite2-City…')
-            r = requests.get(URL, auth=(acc, key), timeout=120)
-            if r.status_code != 200:
-                raise CommandError(f'Download failed: HTTP {r.status_code} {r.text[:200]}')
-            data = r.content
+            if acc and key:
+                self.stdout.write('Downloading MaxMind GeoLite2-City…')
+                r = requests.get(URL, auth=(acc, key), timeout=120)
+                if r.status_code != 200:
+                    raise CommandError(f'Download failed: HTTP {r.status_code} {r.text[:200]}')
+                data = r.content
+            else:
+                data = self._download_dbip()
 
         mmdb = data if not data[:2] == b'\x1f\x8b' else self._extract(data)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix='.mmdb')
@@ -55,8 +62,26 @@ class Command(BaseCommand):
         shutil.move(tmp, target)  # atomic replace; the app reopens it automatically
         self.stdout.write(self.style.SUCCESS(f'GeoLite2-City installed at {target} ({len(mmdb) // 1024 // 1024} MB)'))
 
+    def _download_dbip(self):
+        """DB-IP City Lite: this month's file, or last month's early in the month."""
+        today = datetime.date.today()
+        last_month = today.replace(day=1) - datetime.timedelta(days=1)
+        for month in (today.strftime('%Y-%m'), last_month.strftime('%Y-%m')):
+            url = DBIP_URL.format(month=month)
+            self.stdout.write(f'Downloading DB-IP City Lite {month}…')
+            r = requests.get(url, timeout=300)
+            if r.status_code == 200:
+                return r.content
+        raise CommandError('DB-IP download failed. Set MAXMIND_ACCOUNT_ID / MAXMIND_LICENSE_KEY, or pass --file.')
+
     @staticmethod
     def _extract(data):
+        """Unpack a MaxMind .tar.gz, or a plain .mmdb.gz (DB-IP)."""
+        if not tarfile.is_tarfile(io.BytesIO(data)) and not data[257:262] == b'ustar':
+            try:
+                return gzip.decompress(data)
+            except OSError:
+                pass
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
             for member in tar.getmembers():
                 if member.name.endswith('GeoLite2-City.mmdb') and member.isfile():

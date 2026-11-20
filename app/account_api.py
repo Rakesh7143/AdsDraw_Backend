@@ -11,6 +11,8 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+
+from .cache_sync import invalidate_user
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -65,8 +67,8 @@ def app_config(request):
             'pick_close_minute': cfg['PICK_CLOSE_MINUTE'],
             'pick_close_time': f"{cfg['PICK_CLOSE_HOUR']:02d}:{cfg['PICK_CLOSE_MINUTE']:02d}",  # HH:MM result time
             'number_range': [settings.PICK_NUMBER_MIN, settings.PICK_NUMBER_MAX],
-            'auto_draw': cfg['RESULT_AUTO_ANNOUNCE'],
-            'auto_draw_time': auto_at,
+            # when players can expect the result - never how the number is chosen or whether it is automatic
+            'result_time': auto_at,
             'winner_share_percent': cfg['WINNER_SHARE_PERCENT'],
             'min_withdrawal': cfg['MIN_WITHDRAWAL_AMOUNT'],
             'ads_for_daily_pick': cfg['DAILY_AD_LIMIT'],
@@ -91,7 +93,6 @@ def result_history(request):
         'prize_pool': float(r.prize_pool),
         'winners': r.total_winners,
         'paid': float(r.total_distributed),
-        'method': 'Random draw' if r.source == 'auto_random' else 'Set by admin',
         'announced_at': r.announced_at.isoformat() if r.announced_at else None,
     } for r in results]})
 
@@ -235,6 +236,7 @@ def anonymise_account(user):
         user.set_unusable_password()
         user.save()
         Wallet.objects.filter(user=user).update(upi_id=None, upi_scanner=None)
+        invalidate_user(uid)  # .update() skips signals - drop the cached profile (it holds the UPI ID) ourselves
         LoginEvent.objects.filter(user=user).delete()
         UserLocation.objects.filter(user=user).delete()
         _logout_everywhere(user)
@@ -279,7 +281,6 @@ def winners_day(request):
     return Response({
         'success': True, 'date': day.isoformat(), 'announced': True,
         'winning_number': result.winning_number, 'prize_pool': float(result.prize_pool),
-        'method': 'Random draw' if result.source == 'auto_random' else 'Set by admin',
         'winners': winners,
         'totals': {'real_winners': real_count, 'paid_to_players': round(paid, 2),
                    'generated_entries': len(winners) - real_count},

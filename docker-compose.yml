@@ -4,8 +4,31 @@ services:
     image: redis:7-alpine
     container_name: addraw-redis
     restart: unless-stopped
-    volumes:
-      - redis_data:/data
+    # Hardened: password required, never published to the host (no "ports:"), memory capped with
+    # LRU eviction so it cannot exhaust the server, no disk persistence (it only holds cache,
+    # rate limits and short-lived counters - all rebuildable), dangerous admin commands disabled.
+    # Put REDIS_PASSWORD (long random string: python -c "import secrets;print(secrets.token_urlsafe(48))") in .env.
+    command: >
+      redis-server
+      --requirepass "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save ""
+      --appendonly no
+      --protected-mode yes
+      --rename-command FLUSHALL ""
+      --rename-command FLUSHDB ""
+      --rename-command CONFIG ""
+      --rename-command KEYS ""
+      --rename-command DEBUG ""
+      --rename-command SHUTDOWN ""
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
 
   backend:
     build: .
@@ -19,12 +42,13 @@ services:
       - .env
     environment:
       # Docker always uses the redis container, even if .env leaves REDIS_URL empty for local dev
-      REDIS_URL: redis://redis:6379/1
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/1
       # Django asks CrowdSec whether a visitor is banned (admin switch in Settings › Attack protection).
       # Also put CROWDSEC_BOUNCER_KEY in .env - see SECURITY_SETUP.md.
       CROWDSEC_LAPI_URL: http://crowdsec:8080
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   # Publishes the daily result at the auto time if the admin has not announced it.
@@ -37,9 +61,10 @@ services:
     env_file:
       - .env
     environment:
-      REDIS_URL: redis://redis:6379/1
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/1
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   nginx:
@@ -83,7 +108,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  redis_data:
   static_volume:
   media_volume:
   crowdsec_data:

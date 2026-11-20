@@ -28,14 +28,17 @@ SETTINGS_REGISTRY = {
     'RESULT_AUTO_ANNOUNCE': ('draw', 'Automatic draw', 'bool', True, None, None, 'Draw & announce automatically if no number is set.'),
     'RESULT_ANNOUNCE_HOUR': ('draw', 'Automatic draw hour (24h)', 'int', 17, 0, 23, ''),
     'RESULT_ANNOUNCE_MINUTE': ('draw', 'Automatic draw minute', 'int', 5, 0, 59, ''),
-    'DEFAULT_PRIZE_POOL': ('draw', 'Default daily prize pool (₹)', 'decimal', '150.00', '1', '10000000', 'Used when no pool is set for the day.'),
+    'DEFAULT_PRIZE_POOL': ('draw', 'Default daily prize pool (₹)', 'decimal', '1500.00', '1', '10000000', 'Used when no pool is set for the day.'),
     'SHOW_GENERATED_WINNERS': ('draw', 'Show generated entries on user Winners page', 'bool', True, None, None, 'Shown with a “Generated · not a real player” label, same as the admin Daily results view.'),
     'WINNER_SHARE_PERCENT': ('draw', 'Share of prize pool paid to winners (%)', 'int', 100, 1, 100, 'Shared equally between real winners. Shown to users on “How results work”.'),
     # Mini games & coins
-    'GAME_DAILY_COIN_CAP': ('games', 'Daily game coins per user', 'int', 60, 0, 100000, 'Most coins a user can earn from gameplay in one day.'),
+    'GAME_DAILY_COINS_MIN': ('games', 'Daily game coins: lowest limit', 'int', 80, 0, 1000, 'Each player gets a hidden daily limit between the lowest and highest value. Players never see it.'),
+    'GAME_DAILY_COINS_MAX': ('games', 'Daily game coins: highest limit', 'int', 100, 0, 1000, 'Everything from games (wins, pickups, play-time bonus) counts toward it.'),
+    'GAME_FIRST_WIN_COINS': ('games', 'First win of the day (coins)', 'int', 40, 0, 40, 'Paid once a day, for the first win in any game.'),
+    'GAME_WIN_COINS_MIN': ('games', 'Later wins: fewest coins', 'int', 5, 0, 40, 'Every win after the first pays a random amount in this range.'),
+    'GAME_WIN_COINS_MAX': ('games', 'Later wins: most coins', 'int', 30, 0, 40, ''),
     'GAME_PLAYTIME_BONUS_MINUTES': ('games', 'Play-time bonus after (minutes)', 'int', 60, 1, 600, ''),
-    'GAME_PLAYTIME_BONUS_COINS': ('games', 'Play-time bonus coins', 'int', 50, 0, 100000, 'Given once a day after that much play, on top of the daily coins.'),
-    'GAME_GOAL_REWARDS_PER_DAY': ('games', 'Big goal rewards per game per day', 'int', 1, 0, 20, ''),
+    'GAME_PLAYTIME_BONUS_COINS': ('games', 'Play-time bonus coins', 'int', 10, 0, 40, 'Once a day after that much play. Counts toward the daily limit.'),
     # Storage: automatic clean-up of old history (see app/retention.py)
     'DATA_RETENTION_ENABLED': ('storage', 'Automatic clean-up', 'bool', True, None, None, 'Removes old history once a day. Payments and transactions are never removed.'),
     'DATA_RETENTION_DAYS': ('storage', 'Keep history for (days)', 'int', 30, 7, 365, ''),
@@ -203,6 +206,12 @@ def save_settings(changes: dict, by: str):
         auto = eff('RESULT_ANNOUNCE_HOUR') * 60 + eff('RESULT_ANNOUNCE_MINUTE')
         if auto < close:
             errors['RESULT_ANNOUNCE_HOUR'] = 'The automatic draw must be at or after the result time (when picking closes).'
+    # Ranges: the lowest value may not be above the highest.
+    for lo_key, hi_key in (('GAME_DAILY_COINS_MIN', 'GAME_DAILY_COINS_MAX'), ('GAME_WIN_COINS_MIN', 'GAME_WIN_COINS_MAX')):
+        if (lo_key in clean or hi_key in clean) and lo_key not in errors and hi_key not in errors:
+            eff = lambda k: clean[k] if k in clean else conf(k)  # noqa: E731
+            if eff(lo_key) > eff(hi_key):
+                errors[lo_key] = 'The lowest value must not be above the highest.'
     if errors:
         raise ValueError(errors)
     diff = {}
