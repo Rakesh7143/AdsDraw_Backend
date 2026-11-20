@@ -133,6 +133,8 @@ def create_user_account(data, raw_password=None, password_hash=None):
         Wallet.objects.create(user=user)
         UserStats.objects.create(user=user)
 
+    from . import mailer
+    mailer.welcome(user)
     return user
 
 
@@ -180,7 +182,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'id', 'first_name', 'last_name', 'username', 'email',
-            'phone_number', 'profile_pic', 'referral_id', 'upi_id', 'upi_scanner_url', 'is_admin'
+            'phone_number', 'profile_pic', 'referral_id', 'upi_id', 'upi_scanner_url', 'is_admin', 'email_updates',
         ]
         # email is verified by OTP at signup and referral_id is linked to referred
         # users, so neither may be changed through the profile endpoint.

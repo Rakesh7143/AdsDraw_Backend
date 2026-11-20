@@ -30,6 +30,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 
+from . import mailer
 from .cache_keys import CacheKeys
 from .draw_service import DrawError, maybe_auto_announce, pick_close_time, publish_result
 from .email_service import send_payment_confirmation_email, send_withdrawal_rejection_email
@@ -289,10 +290,8 @@ def initiate_registration(request):
             user_data=json.dumps(pending_user)
         )
 
-    subject = 'AdDraw - Verify Your Email'
-    message = f'Your OTP for registration is: {otp_code}. Valid for 10 minutes.'
     try:
-        send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [email])
+        mailer.send_code(email, 'signup', otp_code)
     except Exception:
         logger.exception("Failed to send registration OTP")
         return Response({'error': 'Failed to send OTP. Please try again.'}, status=500)
@@ -636,6 +635,7 @@ def admin_all_picks_api(request):
             "users": [
                 {
                     "id": u.user.id,
+                    "pick_id": u.id,
                     "username": u.user.username,
                     "picked_number": u.picked_number,
                     "is_winner": u.is_winner,
@@ -654,6 +654,7 @@ def admin_all_picks_api(request):
 
         all_users.append({
             "id": pick.user.id,
+            "pick_id": pick.id,
             "username": pick.user.username,
             "picked_number": pick.picked_number,
             "is_winner": pick.is_winner,
@@ -787,56 +788,7 @@ def admin_daily_winners(request):
         'winners': serializer.data,
     })
 
-# ---------- Users & Wallets ----------
-@api_view(['GET'])
-@permission_classes([IsAuthenticated, IsSuperUser])
-def admin_users_wallets(request):
-    allowed_sorts = {
-        'date_joined', 'username', 'first_name', 'email', 'referral_count',
-        'wallet__available_balance', 'wallet__total_earned', 'wallet__total_withdrawn',
-    }
-    search = request.GET.get('search', '').strip()
-    sort = request.GET.get('sort', '-date_joined')
-    if sort.lstrip('-') not in allowed_sorts:
-        sort = '-date_joined'
-
-    users = User.objects.select_related('wallet')
-    if search:
-        users = users.filter(
-            Q(username__icontains=search) |
-            Q(first_name__icontains=search) |
-            Q(email__icontains=search)
-        )
-    users = users.order_by(sort, 'id')
-
-    paginator = PageNumberPagination()
-    paginator.page_size = 20
-    result_page = paginator.paginate_queryset(users, request)
-
-    data = []
-    for user in result_page:
-        wallet = getattr(user, 'wallet', None)
-        data.append({
-            'id': user.id,
-            'first_name': user.first_name,
-            'username': user.username,
-            'email': user.email,
-            'wallet_balance': float(wallet.available_balance) if wallet else 0.0,
-            'total_earnings': float(wallet.total_earned) if wallet else 0.0,
-            'total_withdrawn': float(wallet.total_withdrawn) if wallet else 0.0,
-            'date_joined': user.date_joined.strftime('%d %b %Y'),
-            'referral_count': user.referral_count,
-        })
-
-    total_wallet_amount = Wallet.objects.aggregate(Sum('available_balance'))['available_balance__sum'] or 0.0
-
-    return Response({
-        'total_users': users.count(),
-        'total_wallet_amount': float(total_wallet_amount),
-        'users': data,
-        'next': paginator.get_next_link(),
-        'previous': paginator.get_previous_link(),
-    })
+# ---------- Users & Wallets: moved to admin_wallets.admin_users_wallets ----------
 
 # ---------- Prize Configuration ----------
 @api_view(['GET', 'POST'])
@@ -1151,22 +1103,36 @@ def pick_number_status_api(request):
     ).count()
     daily_limit = conf('DAILY_AD_LIMIT')
 
-    today_entry = PickedNumber.objects.filter(
-        user=user,
-        watch_date=today
-    ).order_by('submitted_at').first()
+    todays_picks = list(
+        PickedNumber.objects.filter(user=user, watch_date=today)
+        .order_by('submitted_at').values_list('picked_number', flat=True)
+    )
 
     latest_result = Result.objects.filter(
         date__lt=today,
         status='announced'
     ).order_by('-date').first()
 
+    # Same rule as pick_number_api: 1 normal pick + spin-wheel extra picks once their ads are watched.
+    extra = ExtraPickChance.objects.filter(user=user, earned_date=today).first()
+    # each extra pick unlocks after its own ads (ExtraPickChance.unlocked_chances)
+    allowed_picks = 1 + (extra.unlocked_chances if extra else 0)
+
     data = {
         'ads_watched_today': ads_watched,
         'daily_ad_limit': daily_limit,
         'can_pick': ads_watched >= daily_limit,
-        'entry_submitted': today_entry is not None,
-        'today_pick': today_entry.picked_number if today_entry else None,
+        'entry_submitted': bool(todays_picks),
+        'today_pick': todays_picks[0] if todays_picks else None,
+        # every number picked today, so the app greys them out and refuses repeats
+        'submitted_numbers': todays_picks,
+        'picks_used': len(todays_picks),
+        'allowed_picks': allowed_picks,
+        'extra_total': extra.total_chances if extra else 0,
+        'extra_ads_required': extra.ads_required if extra else 0,
+        'extra_ads_watched': extra.ads_watched if extra else 0,
+        'extra_unlocked': extra.unlocked_chances if extra else 0,
+        'extra_ads_to_next': extra.ads_to_next_unlock if extra else 0,
         'previous_winning_number': latest_result.winning_number if latest_result else None,
         'picking_closed': is_picking_closed(today),
     }
@@ -1251,15 +1217,22 @@ def pick_number_api(request):
                 watch_date=today
             ).count()
 
-            # 1 normal pick + every extra chance once its ads are watched
-            extra_unlocked = bool(extra) and extra.ads_watched >= extra.ads_required
-            allowed_picks = 1 + (extra.total_chances if extra_unlocked else 0)
+            # 1 normal pick + each extra chance whose own ads have been watched
+            allowed_picks = 1 + (extra.unlocked_chances if extra else 0)
+
+            # Extra picks are for different numbers. Picking the same number twice adds no
+            # chance of winning, but would take an extra share of the prize from other winners.
+            if PickedNumber.objects.filter(user=user, watch_date=today, picked_number=picked_num).exists():
+                return JsonResponse(
+                    {'error': f'You already picked #{picked_num} today. Choose a different number.'},
+                    status=400
+                )
 
             if picks_used_today >= allowed_picks:
-                if extra and extra.remaining > 0 and not extra_unlocked:
+                if extra and extra.ads_to_next_unlock > 0:
                     message = (
-                        f'Watch {extra.ads_required - extra.ads_watched} more ad(s) '
-                        f'to unlock your extra pick.'
+                        f'Watch {extra.ads_to_next_unlock} more ad(s) '
+                        f'to unlock your next extra pick.'
                     )
                 else:
                     message = 'No pick chances remaining today.'
@@ -2007,6 +1980,8 @@ def check_ad_limit(request):
         'daily_limit': daily_limit,
         'remaining_ads': remaining_ads,
         'extra_picks_remaining': extra.remaining if extra else 0,
+        'extra_ready_picks': extra.ready_chances if extra else 0,
+        'extra_ads_to_next': extra.ads_to_next_unlock if extra else 0,
         'extra_ads_required': extra.ads_required if extra else 0,
         'extra_ads_watched': extra.ads_watched if extra else 0,
     }
@@ -2169,6 +2144,8 @@ def grant_ad_reward(user, ad_duration=60, is_completed=True, verification=None):
             'extra_ads_watched': extra.ads_watched if extra else 0,
             'extra_ads_required': extra.ads_required if extra else 0,
             'extra_picks_remaining': extra.remaining if extra else 0,
+            'extra_ready_picks': extra.ready_chances if extra else 0,
+            'extra_ads_to_next': extra.ads_to_next_unlock if extra else 0,
         }
 
 
@@ -2720,9 +2697,9 @@ def spin_wheel(request):
         return Response({'error': 'You already spun today. Come back tomorrow!'}, status=400)
 
     if chances == 1:
-        message = f'You won 1 extra pick chance! Watch {per_chance} ads to unlock it.'
+        message = f'You won 1 extra pick! Watch {per_chance} ads to unlock it.'
     elif chances == 2:
-        message = f'You won 2 extra pick chances! Watch {2 * per_chance} ads to unlock them.'
+        message = f'You won 2 extra picks! Each one unlocks after {per_chance} ads.'
     else:
         message = 'Better luck next time!'
 
@@ -2748,7 +2725,10 @@ def extra_chances_status(request):
         'remaining_extra_picks': extra.remaining if extra else 0,
         'ads_required': extra.ads_required if extra else 0,
         'ads_watched': extra.ads_watched if extra else 0,
-        'unlocked': bool(extra) and extra.ads_watched >= extra.ads_required,
+        'unlocked': bool(extra) and extra.unlocked_chances > 0,
+        'unlocked_picks': extra.unlocked_chances if extra else 0,
+        'ready_picks': extra.ready_chances if extra else 0,
+        'ads_to_next_unlock': extra.ads_to_next_unlock if extra else 0,
     })
 
 
@@ -2773,10 +2753,8 @@ def forgot_password(request):
         OTP.objects.filter(email__iexact=email, is_used=False).delete()
         OTP.objects.create(email=email, code=otp_code)
 
-    subject = 'AdDraw - Password Reset OTP'
-    message = f'Your OTP for password reset is: {otp_code}. Valid for 10 minutes.'
     try:
-        send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [email])
+        mailer.send_code(email, 'reset', otp_code)
     except Exception:
         logger.exception("Failed to send password reset OTP")
         return Response({'error': 'Failed to send email. Please try again.'}, status=500)
@@ -2834,6 +2812,7 @@ def reset_password(request):
     # Log out all existing sessions/devices
     blacklist_user_tokens(user)
     invalidate_profile_cache(user.pk)
+    mailer.password_changed(user, request, how='reset')
 
     return Response({'success': True, 'message': 'Password has been reset successfully.'})
 
@@ -2855,7 +2834,7 @@ def support_request(request):
         logger.error("SUPPORT_EMAILS is not configured")
         return Response({'error': 'Support is temporarily unavailable. Please try again later.'}, status=503)
 
-    subject = f"AdDraw Support - from {user.username}"
+    subject = f"Roz Pick Support - from {user.username}"
     body = (
         f"User: {user.username} (ID: {user.id})\n"
         f"Name: {user.get_full_name() or 'N/A'}\n"

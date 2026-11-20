@@ -1,0 +1,58 @@
+{% extends "legal/base.html" %}
+{% block title %}{{ doc.title }}{% endblock %}
+{% block description %}{{ doc.tagline }}{% endblock %}
+{% block nav_privacy %}{% if doc.slug == "privacy-policy" %}on{% endif %}{% endblock %}
+{% block nav_terms %}{% if doc.slug == "terms" %}on{% endif %}{% endblock %}
+{% block body %}
+<div class="hero">
+  <div class="in">
+    <span class="eyebrow">Roz Pick · Legal</span>
+    <h1>{{ doc.title }}</h1>
+    <p>{{ doc.tagline }}</p>
+    <div class="chips">
+      <span class="chip">Effective {{ doc.effective }}</span>
+      <span class="chip">Version {{ doc.version }}</span>
+      <span class="chip">Applies to the Android app &amp; website</span>
+    </div>
+  </div>
+</div>
+
+<main class="wrap">
+  <aside class="card toc" aria-label="Contents">
+    <h2>Contents</h2>
+    <ol>
+      {% for s in doc.sections %}<li><a href="#{{ s.id }}"><b>{{ s.n }}</b><span>{{ s.title }}</span></a></li>{% endfor %}
+    </ol>
+  </aside>
+
+  <article class="card doc">
+    <p class="intro">{{ doc.intro_html }}</p>
+
+    {% if doc.highlights %}
+    <div class="highlights" aria-label="Key points">
+      {% for h in doc.highlights %}<div class="hl"><div class="t">{{ h.title }}</div><p>{{ h.html }}</p></div>{% endfor %}
+    </div>
+    {% endif %}
+
+    {% for s in doc.sections %}
+    <section class="s" id="{{ s.id }}">
+      <h2><span class="n">{{ s.n }}</span>{{ s.title }}<a class="anchor" href="#{{ s.id }}" aria-label="Link to this section">#</a></h2>
+      {% for b in s.blocks %}
+        {% if b.type == "p" %}<p>{{ b.html }}</p>
+        {% elif b.type == "sub" %}<h3>{{ b.html }}</h3>
+        {% elif b.type == "list" %}<ul>{% for i in b.items_html %}<li>{{ i }}</li>{% endfor %}</ul>
+        {% elif b.type == "table" %}<div class="table">{% for a, c in b.rows_html %}<div class="row"><div>{{ a }}</div><div>{{ c }}</div></div>{% endfor %}</div>
+        {% elif b.type == "note" %}<div class="note{% if b.tone == 'warn' %} warn{% endif %}">{{ b.html }}</div>
+        {% elif b.type == "contact" %}{% include "legal/_contact.html" %}
+        {% endif %}
+      {% endfor %}
+    </section>
+    {% endfor %}
+
+    <div class="foot">
+      <span>© {% now "Y" %} {{ info.company }}. All rights reserved.</span>
+      <span><a href="{{ other.url }}">{{ other.title }}</a> · <a href="/delete-account/">Delete your account</a></span>
+    </div>
+  </article>
+</main>
+{% endblock %}

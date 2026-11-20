@@ -33,6 +33,7 @@ TEST_SETTINGS = dict(
     MIN_SECONDS_BETWEEN_ADS=0,
     RETENTION_AUTORUN=False,  # clean-up runs are tested explicitly
     PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'],
+    EMAIL_ASYNC=False,  # send app emails immediately so tests can read mail.outbox
 )
 STRONG_PASSWORD = 'Str0ng!Passw0rd'
 
@@ -2438,3 +2439,525 @@ class ProfessionalErrorMessageTests(BaseTestCase):
                 self.assertLogs('app.errors', 'ERROR'):
             res = Client(raise_request_exception=False).get('/api/app-config/')
         self.assertClean(res, 500, 'Something went wrong on our side. Please try again in a moment.')
+
+
+@mock.patch('app.views.is_picking_time_open', return_value=True)
+class ExtraPicksAndPrizeTests(BaseTestCase):
+    """Spin-wheel extra picks -> several numbers -> who wins and how much."""
+
+    def setUp(self):
+        super().setUp()
+        self.today = timezone.localdate()
+        self.admin_api = self.as_user(make_user('drawadmin', is_superuser=True, is_staff=True))
+
+    def player_with_extra(self, name, chances):
+        user = make_user(name)
+        ExtraPickChance.objects.create(user=user, earned_date=self.today, total_chances=chances,
+                                       ads_required=chances * 2, ads_watched=chances * 2)
+        self.watch_ads(user, 2 + chances * 2)
+        return user, self.as_user(user)
+
+    def announce(self, number, pool='300.00'):
+        Result.objects.update_or_create(date=self.today, defaults={'prize_pool': Decimal(pool)})
+        self.admin_api.post('/api/admin/set-winning-number/', {'winning_number': number}, format='json')
+        with mock.patch('app.draw_service.picking_open', return_value=False):
+            res = self.admin_api.post('/api/admin/announce-winners/', format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_lucky_number_among_three_picks_wins(self, _):
+        x, api = self.player_with_extra('x_player', 2)
+        for n in (10, 44, 77):
+            self.assertEqual(api.post('/api/pick-number/', {'picked_number': n}, format='json').status_code, 200)
+        self.announce(44)
+        self.assertEqual(Winner.objects.filter(user=x).count(), 1)
+        self.assertEqual(Wallet.objects.get(user=x).available_balance, Decimal('300.00'))
+
+    def test_same_number_cannot_be_picked_twice(self, _):
+        x, api = self.player_with_extra('dup_player', 2)
+        self.assertEqual(api.post('/api/pick-number/', {'picked_number': 44}, format='json').status_code, 200)
+        res = api.post('/api/pick-number/', {'picked_number': 44}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('already picked #44', res.json()['error'])
+        # the refused attempt did not use up an extra pick
+        self.assertEqual(ExtraPickChance.objects.get(user=x).used_chances, 0)
+        self.assertEqual(api.post('/api/pick-number/', {'picked_number': 45}, format='json').status_code, 200)
+
+    def test_prize_is_shared_per_person_not_per_pick(self, _):
+        # Old data / any path that left duplicate picks must still pay one share per person.
+        cheat = make_user('cheater')
+        honest = make_user('honest')
+        for _i in range(3):
+            PickedNumber.objects.create(user=cheat, picked_number=44, watch_date=self.today)
+        PickedNumber.objects.create(user=honest, picked_number=44, watch_date=self.today)
+        self.announce(44, pool='300.00')
+        self.assertEqual(Winner.objects.filter(user=cheat).count(), 1)
+        self.assertEqual(Wallet.objects.get(user=cheat).available_balance, Decimal('150.00'))
+        self.assertEqual(Wallet.objects.get(user=honest).available_balance, Decimal('150.00'))
+        result = Result.objects.get(date=self.today)
+        self.assertEqual(result.total_winners, 2)
+        self.assertEqual(result.total_distributed, Decimal('300.00'))
+
+    def test_no_matching_pick_no_reward(self, _):
+        x, api = self.player_with_extra('loser', 1)
+        for n in (5, 6):
+            api.post('/api/pick-number/', {'picked_number': n}, format='json')
+        self.announce(44)
+        self.assertFalse(Winner.objects.filter(user=x).exists())
+        self.assertEqual(Wallet.objects.get(user=x).available_balance, Decimal('0'))
+
+
+@mock.patch('app.views.is_picking_time_open', return_value=True)
+class PickStatusTests(BaseTestCase):
+    def test_status_reports_extra_picks_and_numbers(self, _):
+        user = make_user('status_user')
+        today = timezone.localdate()
+        ExtraPickChance.objects.create(user=user, earned_date=today, total_chances=2, ads_required=4, ads_watched=4)
+        self.watch_ads(user, 6)
+        api = self.as_user(user)
+        s = api.get('/api/pick-number/status/').json()
+        self.assertEqual((s['allowed_picks'], s['picks_used'], s['submitted_numbers']), (3, 0, []))
+        for n in (3, 44):
+            api.post('/api/pick-number/', {'picked_number': n}, format='json')
+        s = api.get('/api/pick-number/status/').json()
+        self.assertEqual((s['allowed_picks'], s['picks_used'], s['submitted_numbers']), (3, 2, [3, 44]))
+
+    def test_locked_extra_picks_not_counted(self, _):
+        user = make_user('locked_user')
+        ExtraPickChance.objects.create(user=user, earned_date=timezone.localdate(), total_chances=1, ads_required=2, ads_watched=0)
+        self.assertEqual(self.as_user(user).get('/api/pick-number/status/').json()['allowed_picks'], 1)
+
+
+@mock.patch('app.views.is_picking_time_open', return_value=True)
+class PerPickUnlockTests(BaseTestCase):
+    """Each spin-wheel extra pick unlocks after its own ads, not all at once."""
+
+    def setUp(self):
+        super().setUp()
+        self.today = timezone.localdate()
+        self.user = make_user('unlocker')
+        self.api = self.as_user(self.user)
+
+    def pick(self, n):
+        return self.api.post('/api/pick-number/', {'picked_number': n}, format='json')
+
+    def watch(self, count):
+        for _i in range(count):
+            res = self.api.post('/api/ads/record-watch/', {'ad_duration': 60, 'is_completed': True}, format='json')
+            self.assertEqual(res.status_code, 201, res.data)
+        return res
+
+    def test_model_math(self, _):
+        e = ExtraPickChance(user=self.user, earned_date=self.today, total_chances=2, ads_required=4)
+        for watched, unlocked, to_next in ((0, 0, 2), (1, 0, 1), (2, 1, 2), (3, 1, 1), (4, 2, 0), (9, 2, 0)):
+            e.ads_watched = watched
+            self.assertEqual((e.unlocked_chances, e.ads_to_next_unlock), (unlocked, to_next), watched)
+        e.used_chances = 1
+        e.ads_watched = 4
+        self.assertEqual(e.ready_chances, 1)
+        self.assertEqual(ExtraPickChance(total_chances=1, ads_required=0).unlocked_chances, 1)  # no ads needed
+
+    def test_first_extra_pick_unlocks_before_the_second(self, _):
+        ExtraPickChance.objects.create(user=self.user, earned_date=self.today, total_chances=2, ads_required=4)
+        self.watch(2)                                   # the 2 normal daily ads
+        self.assertEqual(self.pick(10).status_code, 200)
+        res = self.pick(20)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Watch 2 more ad(s) to unlock your next extra pick', res.json()['error'])
+
+        res = self.watch(2)                             # 2 extra ads -> extra pick #1 unlocked
+        self.assertEqual((res.data['extra_ready_picks'], res.data['extra_ads_to_next']), (1, 2))
+        status = self.api.get('/api/pick-number/status/').json()
+        self.assertEqual((status['allowed_picks'], status['extra_unlocked'], status['extra_ads_to_next']), (2, 1, 2))
+        self.assertEqual(self.pick(20).status_code, 200)
+        self.assertIn('Watch 2 more ad(s)', self.pick(30).json()['error'])
+
+        self.watch(1)
+        self.assertIn('Watch 1 more ad(s)', self.pick(30).json()['error'])
+        res = self.watch(1)                             # 4 extra ads -> extra pick #2 unlocked
+        self.assertEqual((res.data['extra_ready_picks'], res.data['extra_ads_to_next']), (1, 0))
+        self.assertEqual(self.pick(30).status_code, 200)
+        self.assertEqual(self.pick(40).json()['error'], 'No pick chances remaining today.')
+
+    def test_spin_message_says_each_unlocks(self, _):
+        with mock.patch('app.views.random.random', return_value=0.99):  # 2 extra picks
+            res = self.api.post('/api/spin/', format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['message'], 'You won 2 extra picks! Each one unlocks after 2 ads.')
+
+
+class AdminWalletsTests(BaseTestCase):
+    """Admin › Wallets: sort, quick filters, balance range, summary."""
+
+    def setUp(self):
+        super().setUp()
+        self.api = self.as_user(make_user('walletadmin', is_superuser=True, is_staff=True))
+        self.rich = self.player('rich', '450.00', earned='900.00', withdrawn='450.00')
+        self.mid = self.player('mid', '120.00', earned='120.00')
+        self.broke = self.player('broke', '0.00')
+        self.blocked = self.player('gone', '30.00', is_active=False)
+
+    def player(self, name, balance, earned='0', withdrawn='0', **extra):
+        user = make_user(name, **extra)
+        Wallet.objects.filter(user=user).update(available_balance=Decimal(balance),
+                                                total_earned=Decimal(earned), total_withdrawn=Decimal(withdrawn))
+        return user
+
+    def get(self, **params):
+        res = self.api.get('/api/admin/users-wallets/', params)
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data
+
+    def names(self, data):
+        return [u['username'] for u in data['users']]
+
+    def test_default_sort_is_highest_balance_and_admins_are_left_out(self):
+        data = self.get()
+        self.assertEqual(self.names(data), ['rich', 'mid', 'gone', 'broke'])
+        self.assertEqual(self.names(self.get(sort='balance_low'))[0], 'broke')
+        self.assertEqual(self.names(self.get(sort='withdrawn_high'))[0], 'rich')
+
+    def test_quick_filters(self):
+        self.assertEqual(self.names(self.get(status='eligible')), ['rich'])  # min withdrawal 300
+        self.assertEqual(self.names(self.get(status='zero')), ['broke'])
+        self.assertEqual(self.names(self.get(status='blocked')), ['gone'])
+        self.assertEqual(set(self.names(self.get(status='has_balance'))), {'rich', 'mid', 'gone'})
+        WithdrawalRequest.objects.create(user=self.mid, amount=Decimal('100.00'))
+        self.assertEqual(self.names(self.get(status='pending')), ['mid'])
+
+    def test_balance_range_and_search(self):
+        self.assertEqual(self.names(self.get(min='100', max='200')), ['mid'])
+        self.assertEqual(self.names(self.get(search='ric')), ['rich'])
+        self.assertEqual(self.names(self.get(min='abc')), ['rich', 'mid', 'gone', 'broke'])  # bad input ignored
+
+    def test_summary(self):
+        WithdrawalRequest.objects.create(user=self.mid, amount=Decimal('100.00'))
+        s = self.get(status='has_balance')['summary']
+        self.assertEqual(s['users'], 4)
+        self.assertEqual(s['total_balance'], 600.0)
+        self.assertEqual(s['with_balance'], 3)
+        self.assertEqual(s['eligible'], 1)
+        self.assertEqual(s['eligible_amount'], 450.0)
+        self.assertEqual(s['pending_withdrawals'], 1)
+        self.assertEqual(s['top'], {'username': 'rich', 'balance': 450.0})
+        self.assertEqual(s['matched_users'], 3)
+
+    def test_paging(self):
+        for i in range(25):
+            self.player(f'p{i:02d}', '1.00')
+        first = self.get()
+        self.assertEqual(len(first['users']), 20)
+        self.assertTrue(first['has_more'])
+        second = self.get(page=2)
+        self.assertEqual(len(second['users']), 9)
+        self.assertFalse(second['has_more'])
+
+    def test_players_cannot_see_wallets(self):
+        res = self.as_user(self.mid).get('/api/admin/users-wallets/')
+        self.assertEqual(res.status_code, 403)
+
+    # ── Excel export ──
+    def download(self, **filters):
+        link = self.api.post('/api/admin/users-wallets/export-link/', filters, format='json')
+        self.assertEqual(link.status_code, 200, link.data)
+        resp = APIClient().get(link.data['url'])  # browser download: no JWT
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('spreadsheetml', resp['Content-Type'])
+        from io import BytesIO
+        from openpyxl import load_workbook
+        return link.data, load_workbook(BytesIO(resp.content))
+
+    def test_export_all_wallets(self):
+        WithdrawalRequest.objects.create(user=self.mid, amount=Decimal('100.00'))
+        info, wb = self.download()
+        self.assertEqual(info['rows'], 4)
+        self.assertEqual(wb.sheetnames, ['Wallets', 'Summary'])
+        rows = list(wb['Wallets'].iter_rows(min_row=2, values_only=True))
+        body, total = rows[:-1], rows[-1]
+        self.assertEqual([r[2] for r in body], ['rich', 'mid', 'gone', 'broke'])  # highest balance first
+        rich = body[0]
+        self.assertEqual(rich[7:12], ('Active', 450.0, 900.0, 450.0, 'Yes'))
+        self.assertEqual(body[1][12], 100.0)          # payout waiting
+        self.assertEqual(body[2][7], 'Blocked')
+        self.assertEqual(total[2], 'TOTAL')
+        self.assertEqual(total[8], 600.0)
+        from .models import AdminAuditLog
+        self.assertTrue(AdminAuditLog.objects.filter(action='payout.wallets_export').exists())
+
+    def test_export_follows_filters(self):
+        info, wb = self.download(status='has_balance', sort='balance_low', max='200')
+        self.assertEqual(info['rows'], 2)
+        names = [r[2] for r in wb['Wallets'].iter_rows(min_row=2, values_only=True)][:-1]
+        self.assertEqual(names, ['gone', 'mid'])
+
+    def test_export_link_is_admin_only_and_signed(self):
+        self.assertEqual(self.as_user(self.mid).post('/api/admin/users-wallets/export-link/', {}, format='json').status_code, 403)
+        self.assertEqual(APIClient().get('/api/admin/users-wallets/export/?token=forged').status_code, 403)
+        link = self.api.post('/api/admin/users-wallets/export-link/', {}, format='json').data['url']
+        with mock.patch('app.admin_wallets.LINK_MAX_AGE', -1):
+            self.assertEqual(APIClient().get(link).status_code, 410)
+
+
+class AppEmailTests(BaseTestCase):
+    """Roz Pick emails: security, money, good news, admin alerts, opt-out, brand."""
+
+    def setUp(self):
+        super().setUp()
+        mail.outbox.clear()
+        self.user = make_user('mailer_user', email='player@example.com', first_name='Asha')
+
+    def subjects(self, to=None):
+        return [m.subject for m in mail.outbox if to is None or to in m.to]
+
+    def test_codes_are_branded_roz_pick_with_html(self):
+        self.client.post('/api/auth/forgot-password/', {'email': 'player@example.com'}, format='json')
+        m = mail.outbox[-1]
+        self.assertIn('Roz Pick', m.subject)
+        self.assertIn(OTP.objects.get().code, m.body)
+        self.assertNotIn('AdDraw', m.subject + m.body + m.alternatives[0][0])
+        self.assertIn('Roz Pick', m.from_email)
+
+    def test_password_reset_and_change_send_security_alert(self):
+        self.client.post('/api/auth/forgot-password/', {'email': 'player@example.com'}, format='json')
+        self.client.post('/api/auth/reset-password/', {'email': 'player@example.com', 'code': OTP.objects.get().code,
+                                                       'new_password': 'An0ther!Strong'}, format='json')
+        self.assertTrue(any('password was changed' in s for s in self.subjects()))
+        mail.outbox.clear()
+        self.user.refresh_from_db()
+        api = self.as_user(self.user)
+        res = api.post('/api/auth/change-password/', {'current_password': 'An0ther!Strong', 'new_password': 'Thi3d!Strong'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('other devices were signed out', mail.outbox[0].body)
+
+    def test_sign_out_everywhere_mail(self):
+        self.as_user(self.user).post('/api/auth/logout-all/', {}, format='json')
+        self.assertTrue(any('signed out of all other devices' in s for s in self.subjects('player@example.com')))
+
+    def test_new_device_login_alert_only_for_unknown_device(self):
+        def login(device):
+            return self.client.post('/api/auth/login/', {'login_input': 'mailer_user', 'password': STRONG_PASSWORD},
+                                    format='json', HTTP_X_DEVICE_NAME=device)
+        self.assertEqual(login('Pixel 7').status_code, 200)     # first ever sign-in: no alert
+        self.assertEqual(login('Pixel 7').status_code, 200)     # same phone: no alert
+        self.assertEqual(self.subjects(), [])
+        login('Redmi Note 12')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('New sign-in', mail.outbox[0].subject)
+        self.assertIn('Redmi Note 12', mail.outbox[0].body)
+
+    def test_welcome_on_new_account(self):
+        from .serializers import create_user_account
+        create_user_account({'username': 'newbie', 'email': 'newbie@example.com'}, raw_password=STRONG_PASSWORD)
+        self.assertTrue(any('Welcome' in s for s in self.subjects('newbie@example.com')))
+
+    @override_settings(SUPPORT_EMAILS=['ops@example.com'])
+    def test_withdrawal_requested_and_approved(self):
+        from .services import approve_withdrawal, create_withdrawal_request
+        Wallet.objects.filter(user=self.user).update(available_balance=Decimal('500.00'), upi_id='asha@upi')
+        w = create_withdrawal_request(self.user, Decimal('300.00'))
+        self.assertTrue(any('Withdrawal request received' in s for s in self.subjects('player@example.com')))
+        admin_mail = [m for m in mail.outbox if 'ops@example.com' in m.to]
+        self.assertEqual(len(admin_mail), 1)
+        self.assertIn('asha@upi', admin_mail[0].body)
+        approve_withdrawal(w.pk, make_user('payadmin', is_superuser=True))
+        self.assertTrue(any('Withdrawal approved' in s for s in self.subjects('player@example.com')))
+
+    def test_referral_bonus_and_withdrawal_ready(self):
+        from .services import credit_wallet, process_referral_bonus
+        self.user.referral_id = 'ASHA1'
+        self.user.save()
+        friend = make_user('friend', email='friend@example.com')
+        process_referral_bonus(friend, 'ASHA1')
+        self.assertTrue(any('Referral bonus' in s for s in self.subjects('player@example.com')))
+        mail.outbox.clear()
+        credit_wallet(self.user, Decimal('250.00'))   # 10 + 250 = 260 < 300
+        self.assertEqual(self.subjects('player@example.com'), [])
+        credit_wallet(self.user, Decimal('50.00'))    # 310: crosses the minimum
+        self.assertEqual(len([s for s in self.subjects() if 'withdraw now' in s]), 1)
+        credit_wallet(self.user, Decimal('50.00'))    # already above: no repeat
+        self.assertEqual(len([s for s in self.subjects() if 'withdraw now' in s]), 1)
+
+    @override_settings(SUPPORT_EMAILS=[])  # no support inbox: admin alerts go to admin accounts
+    def test_prize_email_and_admin_draw_summary(self):
+        from .draw_service import _notify_result
+        make_user('drawboss', email='boss@example.com', is_superuser=True)
+        day = timezone.localdate()
+        result = Result.objects.create(date=day, winning_number=44, prize_pool=Decimal('300.00'), total_winners=1,
+                                       total_distributed=Decimal('300.00'))
+        Winner.objects.create(user=self.user, result=result, winning_number=44, prize_amount=Decimal('300.00'))
+        Wallet.objects.filter(user=self.user).update(available_balance=Decimal('300.00'))
+        _notify_result(result, day)
+        mine = self.subjects('player@example.com')
+        self.assertTrue(any('You won' in s for s in mine))
+        self.assertTrue(any('withdraw now' in s for s in mine))
+        self.assertTrue(any('#44' in s for s in self.subjects('boss@example.com')))
+
+    def test_optional_mails_respect_opt_out_but_security_does_not(self):
+        from .services import credit_wallet
+        res = self.as_user(self.user).put('/api/auth/profile/', {'email_updates': False}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.email_updates)
+        credit_wallet(self.user, Decimal('400.00'))
+        self.as_user(self.user).post('/api/auth/logout-all/', {}, format='json')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('signed out', mail.outbox[0].subject)
+
+    def test_block_unblock_and_delete_account_mails(self):
+        admin = self.as_user(make_user('blocker', is_superuser=True, is_staff=True))
+        admin.patch(f'/api/admin/users/{self.user.pk}/', {'is_active': False}, format='json')
+        self.assertTrue(any('blocked' in s for s in self.subjects('player@example.com')))
+        admin.patch(f'/api/admin/users/{self.user.pk}/', {'is_active': True}, format='json')
+        self.assertTrue(any('active again' in s for s in self.subjects('player@example.com')))
+        mail.outbox.clear()
+        Wallet.objects.filter(user=self.user).update(available_balance=Decimal('42.00'))
+        self.user.refresh_from_db()
+        res = self.as_user(self.user).post('/api/auth/delete-account/', {'confirm': 'DELETE', 'password': STRONG_PASSWORD}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(mail.outbox[-1].to, ['player@example.com'])
+        self.assertIn('₹42', mail.outbox[-1].body)
+
+
+class AuditLogClearTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        from .models import AdminAuditLog
+        self.Log = AdminAuditLog
+        self.api = self.as_user(make_user('auditboss', is_superuser=True, is_staff=True))
+        old = AdminAuditLog.objects.create(admin_username='a', action='user.update', summary='old')
+        AdminAuditLog.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=40))
+        AdminAuditLog.objects.create(admin_username='a', action='user.update', summary='new')
+
+    def test_needs_confirmation_and_admin(self):
+        self.assertEqual(self.api.post('/api/admin/audit-log/clear/', {}, format='json').status_code, 400)
+        player = self.as_user(make_user('nosy'))
+        self.assertEqual(player.post('/api/admin/audit-log/clear/', {'confirm': 'CLEAR'}, format='json').status_code, 403)
+        self.assertEqual(self.Log.objects.count(), 2)
+
+    def test_clear_older_than(self):
+        res = self.api.post('/api/admin/audit-log/clear/', {'confirm': 'CLEAR', 'older_than_days': 30}, format='json')
+        self.assertEqual(res.data['deleted'], 1)
+        summaries = set(self.Log.objects.values_list('summary', flat=True))
+        self.assertIn('new', summaries)
+        self.assertNotIn('old', summaries)
+
+    def test_clear_all_leaves_one_trace(self):
+        res = self.api.post('/api/admin/audit-log/clear/', {'confirm': 'clear'}, format='json')
+        self.assertEqual(res.data['deleted'], 2)
+        left = list(self.Log.objects.all())
+        self.assertEqual(len(left), 1)
+        self.assertEqual((left[0].action, left[0].admin_username), ('audit.clear', 'auditboss'))
+
+
+class UserLocationTests(BaseTestCase):
+    """City / state / country for the admin profile: IP look-up + phone (GPS) place names."""
+
+    HYD = {'city': 'Hyderabad', 'region': 'Telangana', 'country': 'India', 'country_code': 'IN'}
+
+    def setUp(self):
+        super().setUp()
+        self.user = make_user('traveller', email='t@example.com')
+        self.admin = self.as_user(make_user('geoadmin', is_superuser=True, is_staff=True))
+
+    def login(self, ip):
+        return self.client.post('/api/auth/login/', {'login_input': 'traveller', 'password': STRONG_PASSWORD},
+                                format='json', REMOTE_ADDR=ip)
+
+    def test_ip_location_saved_on_login_and_not_repeated(self):
+        from .models import UserLocation
+        with mock.patch('app.geo.lookup_ip', return_value=self.HYD) as look:
+            self.assertEqual(self.login('49.37.10.10').status_code, 200)
+            self.login('49.37.10.10')  # same IP within 12 h: no second look-up
+        self.assertEqual(look.call_count, 1)
+        loc = UserLocation.objects.get(user=self.user)
+        self.assertEqual((loc.ip_city, loc.ip_region, loc.ip_country), ('Hyderabad', 'Telangana', 'India'))
+
+    def test_private_ip_is_never_looked_up(self):
+        from .models import UserLocation
+        with mock.patch('app.geo.lookup_ip') as look:
+            self.login('127.0.0.1')
+        look.assert_not_called()
+        self.assertFalse(UserLocation.objects.exists())
+
+    def test_phone_location_endpoint(self):
+        from .models import UserLocation
+        api = self.as_user(self.user)
+        self.assertEqual(api.post('/api/auth/location/', {}, format='json').status_code, 400)
+        res = api.post('/api/auth/location/', {'city': ' Vijayawada ', 'region': 'Andhra Pradesh', 'country': 'India',
+                                              'country_code': 'in', 'latitude': 16.5}, format='json')
+        self.assertEqual(res.status_code, 200)
+        loc = UserLocation.objects.get(user=self.user)
+        self.assertEqual((loc.gps_city, loc.gps_country_code), ('Vijayawada', 'IN'))
+        self.assertFalse(hasattr(loc, 'latitude'))  # coordinates are never stored
+
+    def test_admin_sees_phone_location_first_and_vpn_hint(self):
+        from .models import UserLocation
+        UserLocation.objects.create(user=self.user, ip='1.2.3.4', ip_city='Frankfurt', ip_region='Hesse', ip_country='Germany',
+                                    ip_country_code='DE', ip_updated_at=timezone.now())
+        detail = self.admin.get(f'/api/admin/users/{self.user.pk}/').json()['user']
+        self.assertEqual(detail['location']['source'], 'ip')
+        self.assertEqual(detail['location']['label'], 'Frankfurt, Hesse, Germany')
+        self.as_user(self.user).post('/api/auth/location/', self.HYD, format='json')
+        loc = self.admin.get(f'/api/admin/users/{self.user.pk}/').json()['user']['location']
+        self.assertEqual((loc['source'], loc['label']), ('gps', 'Hyderabad, Telangana, India'))
+        self.assertTrue(loc['mismatch'])  # phone in IN, network in DE
+        rows = self.admin.get('/api/admin/users/').json()
+        if isinstance(rows, dict):
+            rows = rows.get('users') or rows.get('items') or rows.get('results')
+        row = next(r for r in rows if r['id'] == self.user.pk)
+        self.assertEqual(row['location_short'], 'Hyderabad, Telangana')
+
+    def test_unknown_location_is_empty_not_an_error(self):
+        detail = self.admin.get(f'/api/admin/users/{self.user.pk}/').json()['user']
+        self.assertEqual(detail['location']['label'], '')
+        self.assertIsNone(detail['location']['source'])
+
+    def test_deleting_account_removes_location(self):
+        from .models import UserLocation
+        self.as_user(self.user).post('/api/auth/location/', self.HYD, format='json')
+        self.as_user(self.user).post('/api/auth/delete-account/', {'confirm': 'DELETE', 'password': STRONG_PASSWORD}, format='json')
+        self.assertFalse(UserLocation.objects.filter(user=self.user).exists())
+
+    def test_update_geoip_rejects_bad_file(self):
+        import tempfile
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            f.write(b'not a database')
+        with tempfile.TemporaryDirectory() as d, override_settings(GEOIP_DB_PATH=f'{d}/GeoLite2-City.mmdb'):
+            with self.assertRaises(CommandError):
+                call_command('update_geoip', file=f.name)
+
+
+class LegalPagesTests(TestCase):
+    """The URLs entered in Google Play Console must stay public, render fully and match the app's copy."""
+
+    def test_pages_are_public_and_complete(self):
+        for url, needle in [('/privacy-policy/', 'Delete your account'), ('/terms/', 'Google is not a sponsor'),
+                            ('/delete-account/', 'What is deleted')]:
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200, url)
+            body = r.content.decode()
+            self.assertIn(needle, body, url)
+            self.assertNotIn('{{', body, url)
+            self.assertNotIn('**', body, url)
+
+    def test_company_settings_fill_the_pages(self):
+        from .models import AppSetting
+        AppSetting.objects.update_or_create(key='COMPANY_NAME', defaults={'value': 'Acme Pvt Ltd'})
+        AppSetting.objects.update_or_create(key='GRIEVANCE_OFFICER', defaults={'value': 'A. Officer'})
+        cache.clear()
+        body = self.client.get('/privacy-policy/').content.decode()
+        self.assertIn('Acme Pvt Ltd', body)
+        self.assertIn('A. Officer', body)
+
+    def test_app_copy_matches_backend(self):
+        from pathlib import Path
+        from django.conf import settings
+        app_dir = Path(settings.BASE_DIR).parent / 'AdsDraw_Frontend' / 'constants' / 'legal'
+        if not app_dir.exists():
+            self.skipTest('frontend not checked out next to the backend')
+        src = Path(__file__).resolve().parent / 'legal_content'
+        for name in ('privacy.json', 'terms.json'):
+            self.assertEqual((src / name).read_text(encoding='utf-8'), (app_dir / name).read_text(encoding='utf-8'),
+                             f'{name} is out of date in the app - run `npm run sync:legal`')

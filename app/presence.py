@@ -67,6 +67,10 @@ def presence_ping(request):
                 qs.update(last_seen=now, left_at=None, device=device)
         elif event == 'background':
             AppVisit.objects.filter(pk=visit.pk).update(left_at=now)
+        if event == 'open':  # refresh the rough (IP) location; cheap no-op when recent
+            from .geo import update_ip_location
+            from .security import client_ip
+            update_ip_location(request.user, client_ip(request))
     except Exception:  # presence must never break the app
         logger.exception('presence ping failed for user %s', request.user.pk)
         return Response({'ok': False})

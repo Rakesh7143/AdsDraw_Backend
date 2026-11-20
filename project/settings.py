@@ -343,8 +343,21 @@ EMAIL_USE_TLS = env_bool('EMAIL_USE_TLS', True)
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')  # Use app password, not regular password
 
-# Default from email
+# Default from email: shown to users as "Roz Pick <address>"
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER)
+if DEFAULT_FROM_EMAIL and '<' not in DEFAULT_FROM_EMAIL:
+    DEFAULT_FROM_EMAIL = f'Roz Pick <{DEFAULT_FROM_EMAIL}>'
+
+# Never let a slow mail server hold up a request (seconds)
+EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '10'))
+# Send app emails (app/mailer.py) in a background thread after the database commit
+EMAIL_ASYNC = env_bool('EMAIL_ASYNC', True)
+
+# IP -> city/state/country for the admin user profile (MaxMind GeoLite2, free account).
+# Download/refresh the database with:  python manage.py update_geoip
+GEOIP_DB_PATH = os.getenv('GEOIP_DB_PATH', str(BASE_DIR / 'geoip' / 'GeoLite2-City.mmdb'))
+MAXMIND_ACCOUNT_ID = os.getenv('MAXMIND_ACCOUNT_ID', '')
+MAXMIND_LICENSE_KEY = os.getenv('MAXMIND_LICENSE_KEY', '')
 
 # Addresses that receive support requests
 SUPPORT_EMAILS = env_list('SUPPORT_EMAILS')

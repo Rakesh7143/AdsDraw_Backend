@@ -62,3 +62,6 @@ htmlcov/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# MaxMind GeoLite2 database (python manage.py update_geoip)
+geoip/

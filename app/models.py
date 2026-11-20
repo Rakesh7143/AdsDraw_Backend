@@ -26,6 +26,8 @@ class CustomUser(AbstractUser):
     referral_count = models.IntegerField(default=0)
     referral_bonus = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     refferred_by = models.CharField(max_length=50, null=True, blank=True)
+    # Optional emails (wins, bonuses, welcome, 'you can withdraw'). Security and payout emails always go out.
+    email_updates = models.BooleanField(default=True)
 
     # Admin bookkeeping. Only the admin in blocked_by may unblock (if that admin is gone, any admin can).
     blocked_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
@@ -175,26 +177,34 @@ class Result(models.Model):
 
             picks = list(
                 PickedNumber.objects.filter(picked_number=self.winning_number, watch_date=self.date)
-                .select_related('user')
+                .select_related('user').order_by('submitted_at', 'pk')
             )
-            real_count = len(picks)
+            # One share per PERSON, not per pick: a user with several picks of the winning
+            # number (not possible through the app any more, but old data may have it) still
+            # gets one share, so other winners aren't short-changed.
+            by_user = {}
+            for pick in picks:
+                by_user.setdefault(pick.user_id, []).append(pick)
+            real_count = len(by_user)
             share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
             payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
             per_winner = (payout_pool / real_count).quantize(Decimal('0.01'), rounding=ROUND_DOWN) if real_count else Decimal('0.00')
             now = timezone.now()
 
-            for pick in picks:
-                pick.is_winner = True
-                pick.prize_amount = per_winner
-                pick.save(update_fields=['is_winner', 'prize_amount'])
+            for user_picks in by_user.values():
+                first = user_picks[0]
+                for pick in user_picks:
+                    pick.is_winner = True
+                    pick.prize_amount = per_winner if pick is first else Decimal('0.00')
+                    pick.save(update_fields=['is_winner', 'prize_amount'])
 
-                wallet, _ = Wallet.objects.select_for_update().get_or_create(user=pick.user)
+                wallet, _ = Wallet.objects.select_for_update().get_or_create(user=first.user)
                 wallet.available_balance += per_winner
                 wallet.total_earned += per_winner
                 wallet.save()
 
                 Winner.objects.create(
-                    user=pick.user, result=self, winning_number=self.winning_number,
+                    user=first.user, result=self, winning_number=self.winning_number,
                     prize_amount=per_winner, credited=True, credited_at=now,
                 )
 
@@ -535,7 +545,38 @@ class ExtraPickChance(models.Model):
     @property
     def remaining(self):
         return self.total_chances - self.used_chances
-    
+
+    # ── each extra pick unlocks after its own ads ─────────
+    # The spin adds `chances * ADS_PER_EXTRA_CHANCE` to ads_required at the time of the spin,
+    # so ads per pick is read back from the row (an admin changing the setting later doesn't
+    # move the goalposts for a spin already won).
+    @property
+    def ads_per_pick(self):
+        return self.ads_required // self.total_chances if self.total_chances > 0 else 0
+
+    @property
+    def unlocked_chances(self):
+        """How many extra picks are unlocked so far (used or not)."""
+        if self.total_chances <= 0:
+            return 0
+        per = self.ads_per_pick
+        if per <= 0:
+            return self.total_chances  # no ads needed
+        return min(self.total_chances, self.ads_watched // per)
+
+    @property
+    def ready_chances(self):
+        """Unlocked extra picks not used yet."""
+        return max(0, self.unlocked_chances - self.used_chances)
+
+    @property
+    def ads_to_next_unlock(self):
+        """Ads still needed for the next locked extra pick (0 if all are unlocked)."""
+        unlocked = self.unlocked_chances
+        if unlocked >= self.total_chances:
+            return 0
+        return self.ads_per_pick * (unlocked + 1) - self.ads_watched
+
 OTP_VALIDITY_SECONDS = 600   # 10 minutes
 OTP_MAX_ATTEMPTS = 5
 
@@ -858,3 +899,28 @@ class NotificationRead(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['user', 'notification'], name='unique_notification_read')]
+
+
+class UserLocation(models.Model):
+    """
+    Where a user is, roughly, for the admin profile view (fraud checks, regional insight).
+    Two sources, kept separately:
+      ip_*  - looked up from the IP address at sign-in / app open (GeoLite2, no permission needed)
+      gps_* - the phone's own city/state/country, sent only if the user allowed location access
+    Only place names are stored, never coordinates.
+    """
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='location')
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    ip_city = models.CharField(max_length=100, blank=True, default='')
+    ip_region = models.CharField(max_length=100, blank=True, default='')
+    ip_country = models.CharField(max_length=100, blank=True, default='')
+    ip_country_code = models.CharField(max_length=2, blank=True, default='')
+    ip_updated_at = models.DateTimeField(null=True, blank=True)
+    gps_city = models.CharField(max_length=100, blank=True, default='')
+    gps_region = models.CharField(max_length=100, blank=True, default='')
+    gps_country = models.CharField(max_length=100, blank=True, default='')
+    gps_country_code = models.CharField(max_length=2, blank=True, default='')
+    gps_updated_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f'{self.user_id}: {self.gps_city or self.ip_city or "?"}'

@@ -83,9 +83,10 @@ SETTINGS_REGISTRY = {
     'COMPANY_GSTIN': ('company', 'GSTIN', 'str', '', None, 20, ''),
     'SUPPORT_EMAIL_PUBLIC': ('company', 'Support email', 'str', 'support@adsdraw.in', None, 120, ''),
     'SUPPORT_HOURS': ('company', 'Support hours', 'str', 'Mon–Sat, 10 AM – 7 PM IST', None, 80, ''),
+    'GRIEVANCE_OFFICER': ('company', 'Grievance Officer name', 'str', '', None, 120, 'Named in the Privacy Policy and Terms (IT Rules 2021 / DPDP Act). Complaints go to the support email.'),
 }
 PUBLIC_KEYS = ('MAINTENANCE_MODE', 'MAINTENANCE_MESSAGE', 'BROADCAST_MESSAGE', 'MIN_APP_VERSION', 'APP_VERSION_NAME', 'PAYOUT_SLA_HOURS',
-               'COMPANY_NAME', 'COMPANY_ADDRESS', 'COMPANY_GSTIN', 'SUPPORT_EMAIL_PUBLIC', 'SUPPORT_HOURS',
+               'COMPANY_NAME', 'COMPANY_ADDRESS', 'COMPANY_GSTIN', 'SUPPORT_EMAIL_PUBLIC', 'SUPPORT_HOURS', 'GRIEVANCE_OFFICER',
                'PICK_CLOSE_HOUR', 'PICK_CLOSE_MINUTE', 'WINNER_SHARE_PERCENT', 'SHOW_GENERATED_WINNERS', 'RESULT_AUTO_ANNOUNCE', 'RESULT_ANNOUNCE_HOUR', 'RESULT_ANNOUNCE_MINUTE',
                'MIN_WITHDRAWAL_AMOUNT', 'DAILY_AD_LIMIT', 'REFERRAL_REGISTRATION_BONUS', 'REFERRAL_ACTIVITY_BONUS',
                'REFERRAL_ACTIVE_DAYS_REQUIRED', 'REFERRAL_FIRST_WITHDRAWAL_BONUS',
@@ -286,7 +287,16 @@ def _device(request):
 def record_login(request, user, method='password'):
     from .models import LoginEvent
     try:
-        LoginEvent.objects.create(user=user, method=method, ip=client_ip(request), device=_device(request))
+        device, ip = _device(request), client_ip(request)
+        # Alert by email when an existing account signs in on a device it has not used before
+        # (the very first sign-in after sign-up is not "new").
+        seen = LoginEvent.objects.filter(user=user)
+        if seen.exists() and not seen.filter(device=device).exists():
+            from . import mailer
+            mailer.new_device_login(user, device, ip, method)
+        LoginEvent.objects.create(user=user, method=method, ip=ip, device=device)
+        from .geo import update_ip_location
+        update_ip_location(user, ip)
         stale = LoginEvent.objects.filter(user=user).order_by('-created_at').values_list('pk', flat=True)[50:]
         if stale:
             LoginEvent.objects.filter(pk__in=list(stale)).delete()

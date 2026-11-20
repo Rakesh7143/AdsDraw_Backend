@@ -605,6 +605,36 @@ def admin_audit_log(request):
     } for r in rows[:50]]})
 
 
+@api_view(['POST'])
+@permission_classes(ADMIN)
+def admin_audit_log_clear(request):
+    """
+    POST {confirm: "CLEAR", older_than_days?: N}
+    Deletes audit entries (all, or only those older than N days). The clear itself is then
+    recorded as the first entry of the new log, so there is always a trace of who cleared it.
+    """
+    from .models import AdminAuditLog
+    if (request.data.get('confirm') or '').strip().upper() != 'CLEAR':
+        return Response({'error': 'Type CLEAR to confirm.'}, status=400)
+    days = request.data.get('older_than_days')
+    qs = AdminAuditLog.objects.all()
+    if days not in (None, '', 0, '0'):
+        try:
+            days = int(days)
+            if days < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response({'error': 'older_than_days must be a whole number of days.'}, status=400)
+        qs = qs.filter(created_at__lt=timezone.now() - timedelta(days=days))
+        scope = f'older than {days} days'
+    else:
+        days, scope = None, 'all entries'
+    deleted, _ = qs.delete()
+    audit(request, 'audit.clear', summary=f'Cleared the audit log ({scope}): {deleted} entr{"y" if deleted == 1 else "ies"} removed',
+          deleted=deleted, older_than_days=days)
+    return Response({'success': True, 'deleted': deleted, 'message': f'Removed {deleted} entr{"y" if deleted == 1 else "ies"}.'})
+
+
 # ── reset all settings to defaults ───────────────────────
 @api_view(['GET', 'POST'])
 @permission_classes(ADMIN)

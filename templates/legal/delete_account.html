@@ -1,0 +1,72 @@
+{% extends "legal/base.html" %}
+{% block title %}Delete your account{% endblock %}
+{% block description %}How to delete your Roz Pick account and data, what is deleted and what is kept.{% endblock %}
+{% block nav_delete %}on{% endblock %}
+{% block body %}
+<div class="hero">
+  <div class="in">
+    <span class="eyebrow">Roz Pick · Account &amp; data deletion</span>
+    <h1>Delete your Roz Pick account</h1>
+    <p>You can delete your Roz Pick account (Android app by {{ info.company }}) and its personal data at any time, from the app or without it.</p>
+  </div>
+</div>
+
+<main class="wrap">
+  <aside class="card toc" aria-label="Contents">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#in-app"><b>1</b><span>Delete in the app</span></a></li>
+      <li><a href="#no-app"><b>2</b><span>Delete without the app</span></a></li>
+      <li><a href="#deleted"><b>3</b><span>What is deleted</span></a></li>
+      <li><a href="#kept"><b>4</b><span>What is kept, and for how long</span></a></li>
+      <li><a href="#before"><b>5</b><span>Before you delete</span></a></li>
+    </ol>
+  </aside>
+
+  <article class="card doc">
+    <section class="s" id="in-app">
+      <h2><span class="n">1</span>Delete in the app (fastest)</h2>
+      <ul>
+        <li>Open <strong>Roz Pick</strong> and sign in.</li>
+        <li>Tap <strong>Settings</strong>, then <strong>Privacy &amp; data</strong>.</li>
+        <li>Tap <strong>Delete my account</strong>, type <strong>DELETE</strong> (and your password, if you have one) to confirm.</li>
+      </ul>
+      <p>Your account is deleted immediately and you receive a confirmation email.</p>
+    </section>
+
+    <section class="s" id="no-app">
+      <h2><span class="n">2</span>Delete without the app</h2>
+      <p>If you no longer have the app, email us from the email address registered on your account. We will verify that the request is yours and delete the account within <strong>7 days</strong>.</p>
+      <p><a class="btn" href="mailto:{{ info.support_email }}?subject=Delete%20my%20Roz%20Pick%20account&amp;body=Please%20delete%20my%20Roz%20Pick%20account%20and%20personal%20data.%0A%0ARegistered%20email%3A%20%0AUsername%20(if%20known)%3A%20">Email a deletion request</a></p>
+      <p>Or write to <a href="mailto:{{ info.support_email }}">{{ info.support_email }}</a> with the subject “Delete my Roz Pick account”.</p>
+    </section>
+
+    <section class="s" id="deleted">
+      <h2><span class="n">3</span>What is deleted</h2>
+      <div class="table">
+        <div class="row"><div>Profile</div><div>Name, username, email address, phone number and profile photo.</div></div>
+        <div class="row"><div>Payout details</div><div>UPI ID and UPI QR image.</div></div>
+        <div class="row"><div>Security data</div><div>Login history, saved location (city/state) and all sign-in sessions. You are signed out on every device.</div></div>
+        <div class="row"><div>Activity</div><div>Ad-watch, spin, mini-game, notification and non-winning pick history. These are removed by our automatic clean-up within 30 days.</div></div>
+      </div>
+    </section>
+
+    <section class="s" id="kept">
+      <h2><span class="n">4</span>What is kept, and for how long</h2>
+      <p>Indian tax and accounting law requires us to keep records of money we pay out. We therefore keep <strong>prizes, wallet transactions, withdrawals, payment proofs and referral rewards</strong>, without your name, email, phone number or UPI ID, for as long as the law requires (generally up to 8 years), and then delete them.</p>
+      <p>Device identifiers linked to fraud or abuse may be kept for as long as needed to stop repeat abuse.</p>
+    </section>
+
+    <section class="s" id="before">
+      <h2><span class="n">5</span>Before you delete</h2>
+      <div class="note warn"><strong>Withdraw your wallet balance first.</strong> A deleted account cannot withdraw, and any unwithdrawn balance is lost. A withdrawal that is still pending must be paid or rejected before you can delete. If you deleted your account by mistake, contact us within 7 days.</div>
+      <p>Prefer to keep your account but remove specific data? Email <a href="mailto:{{ info.support_email }}">{{ info.support_email }}</a>. You can also download a copy of your data in the app under Settings › Privacy &amp; data › Download my data.</p>
+    </section>
+
+    <div class="foot">
+      <span>© {% now "Y" %} {{ info.company }}</span>
+      <span><a href="/privacy-policy/">Privacy Policy</a> · <a href="/terms/">Terms &amp; Conditions</a></span>
+    </div>
+  </article>
+</main>
+{% endblock %}

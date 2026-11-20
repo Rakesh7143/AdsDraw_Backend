@@ -20,8 +20,9 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, Ou
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
-    AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, Wallet, Winner, WithdrawalRequest,
+    AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, UserLocation, Wallet, Winner, WithdrawalRequest,
 )
+from . import mailer
 from .security import client_ip, conf, settings_payload
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,8 @@ def app_config(request):
         'broadcast': cfg['BROADCAST_MESSAGE'],
         'support': {'email': cfg['SUPPORT_EMAIL_PUBLIC'], 'hours': cfg['SUPPORT_HOURS'],
                     'payout_sla_hours': cfg['PAYOUT_SLA_HOURS']},
-        'company': {'name': cfg['COMPANY_NAME'], 'address': cfg['COMPANY_ADDRESS'], 'gstin': cfg['COMPANY_GSTIN']},
+        'company': {'name': cfg['COMPANY_NAME'], 'address': cfg['COMPANY_ADDRESS'], 'gstin': cfg['COMPANY_GSTIN'],
+                    'grievance_officer': cfg['GRIEVANCE_OFFICER']},
         'ads': {
             'auto_enabled': cfg['AUTO_ADS_ENABLED'],
             'interval_minutes': cfg['AUTO_AD_INTERVAL_MINUTES'],
@@ -113,10 +115,26 @@ def change_password(request):
 
     user.set_password(new)
     user.save(update_fields=['password'])
-    if request.data.get('logout_others', True) not in (False, 'false', '0'):
+    signed_out = request.data.get('logout_others', True) not in (False, 'false', '0')
+    if signed_out:
         _logout_everywhere(user)
+    mailer.password_changed(user, request, signed_out=signed_out)
     refresh = RefreshToken.for_user(user)
     return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
+
+
+# ── location (phone) ─────────────────────────────────────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def my_location(request):
+    """POST {city, region, country, country_code} — place names from the phone, only when the user
+    allowed location access. Coordinates are never sent or stored."""
+    from .geo import save_gps_location
+    data = request.data if isinstance(request.data, dict) else {}
+    saved = save_gps_location(request.user, data)
+    if not saved:
+        return Response({'error': 'No location details were sent.'}, status=400)
+    return Response({'success': True, 'location': saved})
 
 
 # ── sessions ─────────────────────────────────────────────
@@ -136,6 +154,7 @@ def login_activity(request):
 def logout_all(request):
     """Sign out every device. The caller gets fresh tokens so this device stays signed in."""
     _logout_everywhere(request.user)
+    mailer.signed_out_everywhere(request.user, request)
     refresh = RefreshToken.for_user(request.user)
     return Response({'success': True, 'message': 'Signed out of all other devices.',
                      'access': str(refresh.access_token), 'refresh': str(refresh)})
@@ -186,7 +205,11 @@ def delete_account(request):
     if WithdrawalRequest.objects.filter(user=user, status__in=('pending', 'approved')).exists():
         return Response({'error': 'You have a withdrawal in progress. Wait until it is paid or rejected.'}, status=400)
 
+    email, name = user.email, (user.first_name or user.username)
+    wallet = Wallet.objects.filter(user=user).first()
+    balance = wallet.available_balance if wallet else 0
     uid = anonymise_account(user)
+    mailer.account_deleted(email, name, balance)
     logger.info('User %s deleted their account', uid)
     return Response({'success': True, 'message': 'Your account has been deleted.'})
 
@@ -213,6 +236,7 @@ def anonymise_account(user):
         user.save()
         Wallet.objects.filter(user=user).update(upi_id=None, upi_scanner=None)
         LoginEvent.objects.filter(user=user).delete()
+        UserLocation.objects.filter(user=user).delete()
         _logout_everywhere(user)
     return uid
 

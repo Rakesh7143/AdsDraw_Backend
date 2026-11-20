@@ -13,7 +13,7 @@ def send_payment_confirmation_email(withdrawal_request, payment_proof):
     try:
         user = withdrawal_request.user
 
-        subject = f"💸 Withdrawal Payment Successful - ₹{withdrawal_request.amount}"
+        subject = f"💸 Withdrawal paid - ₹{withdrawal_request.amount} · Roz Pick"
 
         context = {
             'user_name': user.get_full_name() or user.username,
@@ -75,7 +75,7 @@ def send_withdrawal_rejection_email(withdrawal_request, reason):
     try:
         user = withdrawal_request.user
 
-        subject = f"❌ Withdrawal Request Rejected - ₹{withdrawal_request.amount}"
+        subject = f"Withdrawal not approved - ₹{withdrawal_request.amount} · Roz Pick"
 
         context = {
             'user_name': user.get_full_name() or user.username,

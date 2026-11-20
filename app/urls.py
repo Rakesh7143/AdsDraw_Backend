@@ -2,11 +2,11 @@ from django.urls import path
 from django.views.generic import TemplateView
 from .views import *
 from .account_api import (
-    app_config, change_password, delete_account, export_my_data, login_activity, logout_all, result_history,
+    app_config, change_password, delete_account, export_my_data, login_activity, logout_all, my_location, result_history,
     winners_day,
 )
 from .admin_activity import (
-    admin_activity, admin_activity_users, admin_audit_log, admin_retention, admin_settings_reset, admin_cleanup, admin_clear_user_data, admin_daily_results, admin_draw_status,
+    admin_activity, admin_activity_users, admin_audit_log, admin_audit_log_clear, admin_retention, admin_settings_reset, admin_cleanup, admin_clear_user_data, admin_daily_results, admin_draw_status,
     admin_settings,
 )
 from .admin_users import (
@@ -14,10 +14,12 @@ from .admin_users import (
     admin_user_detail, manage_users_api, password_reset_page,
 )
 from .presence import admin_live_users, presence_ping
+from . import legal as legal_pages
 from .ad_ssv import admob_ssv_callback
 from .notifications import admin_notifications, mark_read, my_notifications, my_unread_count
 from .analytics import admin_analytics
 from .admin_winners import admin_winners
+from .admin_wallets import admin_users_wallets, admin_wallets_export, admin_wallets_export_link
 from .events import admin_event_detail, admin_events, user_events
 from .picks_export import admin_picks_export, admin_picks_export_link
 from .games import game_convert, game_finish, game_start, games_history, games_history_clear, games_home
@@ -30,6 +32,10 @@ urlpatterns  = [
     path('', TemplateView.as_view(template_name='home.html'), name='home'),
 
     # Pages
+    # Public legal pages - these exact URLs go into Google Play Console. Keep them public.
+    path('privacy-policy/', legal_pages.privacy_policy, name='privacy_policy'),
+    path('terms/', legal_pages.terms, name='terms'),
+    path('delete-account/', legal_pages.delete_account_info, name='delete_account_info'),
 
     # API Endpoints
     path('api/auth/register/', register_view, name='register_api'),
@@ -95,6 +101,7 @@ urlpatterns  = [
     path('api/admin/settings/reset/', admin_settings_reset, name='admin_settings_reset'),
     path('api/admin/retention/', admin_retention, name='admin_retention'),
     path('api/admin/audit-log/', admin_audit_log, name='admin_audit_log'),
+    path('api/admin/audit-log/clear/', admin_audit_log_clear, name='admin_audit_log_clear'),
     path('api/admin/live-users/', admin_live_users, name='admin_live_users'),
     path('api/admin/events/', admin_events, name='admin_events'),
     path('api/admin/events/<int:event_id>/', admin_event_detail, name='admin_event_detail'),
@@ -128,6 +135,7 @@ urlpatterns  = [
     path('api/auth/change-password/', change_password, name='change_password_api'),
     path('api/auth/login-activity/', login_activity, name='login_activity_api'),
     path('api/auth/logout-all/', logout_all, name='logout_all_api'),
+    path('api/auth/location/', my_location, name='my_location_api'),
     path('api/auth/export/', export_my_data, name='export_data_api'),
     path('api/auth/delete-account/', delete_account, name='delete_account_api'),
     path('reset-password/<str:uidb64>/<str:token>/', password_reset_page, name='password_reset_page'),
@@ -139,6 +147,8 @@ urlpatterns  = [
 
     path('api/admin/daily-winners/', admin_daily_winners, name='admin_daily_winners'),
     path('api/admin/users-wallets/', admin_users_wallets, name='admin_users_wallets'),
+    path('api/admin/users-wallets/export-link/', admin_wallets_export_link, name='admin_wallets_export_link'),
+    path('api/admin/users-wallets/export/', admin_wallets_export, name='admin_wallets_export'),
     path('api/admin/prize-config/', admin_prize_config, name='admin_prize_config'),
     path('api/admin/lucky-number-history/', admin_lucky_number_history, name='lucky_number_history'),
     path('api/admin/announce-winners/', admin_announce_winners, name='announce_winners'),

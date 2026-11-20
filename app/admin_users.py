@@ -27,6 +27,8 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, Ou
 
 from .models import PickedNumber, Referral, WithdrawalRequest
 from .serializers import create_user_account
+from . import mailer
+from .geo import location_payload, short_label
 from .security import audit, conf
 
 logger = logging.getLogger(__name__)
@@ -106,6 +108,7 @@ def _user_row(u, request):
         'referral_count': getattr(u, 'ref_count', None) if getattr(u, 'ref_count', None) is not None else u.referrals_made.count(),
         'wallet_balance': float(wallet.available_balance) if wallet else 0.0,
         'profile_pic': _abs(request, u.profile_pic),
+        'location_short': short_label(getattr(u, 'location', None)),
     }
 
 
@@ -168,7 +171,7 @@ def manage_users_api(request):
         return Response({'success': True, 'message': 'User deleted'})
 
     # Admin accounts live in their own section (Admins), never in the users list.
-    qs = (User.objects.filter(is_superuser=False).select_related('wallet', 'blocked_by')
+    qs = (User.objects.filter(is_superuser=False).select_related('wallet', 'blocked_by', 'location')
           .annotate(ref_count=Count('referrals_made', distinct=True)))
 
     search = (request.GET.get('search') or '').strip()
@@ -239,7 +242,7 @@ def admin_create_user(request):
 @api_view(['GET', 'PATCH'])
 @permission_classes(ADMIN)
 def admin_user_detail(request, user_id):
-    user = User.objects.select_related('wallet', 'blocked_by').filter(pk=user_id).first()
+    user = User.objects.select_related('wallet', 'blocked_by', 'location').filter(pk=user_id).first()
     if not user:
         return _err('User not found', 404)
 
@@ -253,6 +256,7 @@ def admin_user_detail(request, user_id):
         for k, v in clean.items():
             setattr(user, k, v)
 
+        was_active = user.is_active
         if 'is_active' in data:
             activate = str(data['is_active']).lower() in ('1', 'true', 'yes')
             if not activate and user.pk == request.user.pk:
@@ -276,6 +280,8 @@ def admin_user_detail(request, user_id):
             return _err('Username, email or mobile number already exists.')
         changed = sorted(set(clean) | {k for k in ('is_active', 'is_staff') if k in data})
         action = 'user.block' if data.get('is_active') in (False, 'false', '0') else 'user.unblock' if 'is_active' in data else 'user.update'
+        if 'is_active' in data and was_active != user.is_active:
+            (mailer.account_unblocked if user.is_active else mailer.account_blocked)(user)
         audit(request, action, user, f'{action.split(".")[1].capitalize()} {user.username}', fields=changed)
 
     wallet = getattr(user, 'wallet', None)
@@ -298,6 +304,7 @@ def admin_user_detail(request, user_id):
     row.update({
         'referral_count': referrals.count(),
         'referred_by_user': referred_by,
+        'location': location_payload(getattr(user, 'location', None)),
         'wallet': {
             'balance': float(wallet.available_balance) if wallet else 0.0,
             'total_earned': float(wallet.total_earned) if wallet else 0.0,
@@ -586,6 +593,7 @@ def admin_change_own_password(request):
     signed_out = request.data.get('logout_others', True) not in (False, 'false', '0')
     if signed_out:
         _logout_everywhere(user)
+    mailer.password_changed(user, request, signed_out=signed_out)
     audit(request, 'admin.password_change', user, f'{user.username} changed their own password', signed_out_others=signed_out)
     refresh = RefreshToken.for_user(user)
     return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})

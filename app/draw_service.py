@@ -28,6 +28,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
+from . import mailer
 from .cache_keys import CacheKeys
 from .models import PickedNumber, Result, WinnerAnnouncement
 from .security import conf
@@ -172,11 +173,22 @@ def _notify_result(result, day):
         notify_everyone(f'Result is out: #{result.winning_number}',
                         f"The lucky number for {day.strftime('%d %b')} is #{result.winning_number}. See who won!",
                         kind='result', target='winners')
-        for w in Winner.objects.filter(result=result).select_related('user'):
+        for w in Winner.objects.filter(result=result).select_related('user', 'user__wallet'):
             notify_user(w.user, 'You won! 🏆', f'Your pick #{w.winning_number} won ₹{w.prize_amount:,.2f}. It is in your wallet.'.replace('.00', ''),
                         kind='win', target='wallet')
+            mailer.prize_won(w.user, w.prize_amount, w.winning_number, day)
+            wallet = getattr(w.user, 'wallet', None)
+            if wallet is not None:  # the prize may have taken the wallet past the minimum withdrawal
+                mailer.maybe_withdrawal_ready(w.user, wallet.available_balance - w.prize_amount, wallet.available_balance)
     except Exception:
         logger.exception('Result notifications failed')
+    try:
+        from django.db.models import Count, Sum
+        from .models import WithdrawalRequest
+        waiting = WithdrawalRequest.objects.filter(status__in=('pending', 'approved')).aggregate(n=Count('id'), amount=Sum('amount'))
+        mailer.admin_draw_summary(result, day, waiting['n'] or 0, waiting['amount'] or 0)
+    except Exception:
+        logger.exception('Draw summary email failed')
 
 
 # ── automatic job ────────────────────────────────────────

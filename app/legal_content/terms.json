@@ -1,0 +1,199 @@
+{
+  "slug": "terms",
+  "title": "Terms & Conditions",
+  "tagline": "The rules for using Roz Pick, including the official rules of the daily pick.",
+  "version": "2.0",
+  "effective": "20 November 2026",
+  "intro": "These Terms & Conditions (\"Terms\") are a legal agreement between you and {{company}} (\"Roz Pick\", \"we\", \"us\" or \"our\"). They govern your use of the Roz Pick Android app, the website {{website}} and related services (together, the \"Service\"). By creating an account or using the Service, you confirm that you have read, understood and agree to these Terms and to our Privacy Policy. If you do not agree, please do not use the Service.",
+  "highlights": [
+    { "icon": "gift-outline", "title": "100% free to play", "text": "No purchase, deposit or entry fee. Prizes are funded by ads." },
+    { "icon": "person-outline", "title": "18+ only", "text": "One account per person and per device." },
+    { "icon": "shield-checkmark-outline", "title": "Published rules", "text": "How results work is shown in the app before you pick." },
+    { "icon": "wallet-outline", "title": "Real UPI payouts", "text": "Winnings go to your wallet and are paid to your UPI ID." }
+  ],
+  "sections": [
+    {
+      "id": "eligibility",
+      "title": "Eligibility",
+      "blocks": [
+        { "type": "list", "items": [
+          "You must be at least **18 years old** and legally able to enter into a contract under Indian law.",
+          "You must be a resident of India with a valid UPI ID in your own name to withdraw winnings.",
+          "The Service is void where prohibited or restricted by law. You are responsible for making sure that using it is legal where you live.",
+          "Our employees and their immediate family members may not win prizes."
+        ] },
+        { "type": "p", "text": "We may ask for proof of age or identity at any time, and close accounts that do not meet these requirements." }
+      ]
+    },
+    {
+      "id": "free-to-play",
+      "title": "Free to play: no purchase necessary",
+      "blocks": [
+        { "type": "note", "tone": "info", "text": "**Roz Pick is completely free.** You never pay, deposit, bet or stake money or anything of value to take part, and the app has no in-app purchases. Prizes are funded entirely by our advertising revenue. Roz Pick is not a gambling, betting or real-money gaming service." },
+        { "type": "p", "text": "**Google is not a sponsor** of, and is not involved in or responsible for, Roz Pick, its daily pick, its prizes or any other promotion in the Service. The same applies to Apple and to our advertisers." }
+      ]
+    },
+    {
+      "id": "account",
+      "title": "Your account",
+      "blocks": [
+        { "type": "list", "items": [
+          "Give accurate, complete and current information, and keep it up to date.",
+          "Keep your password and device secure. You are responsible for all activity on your account.",
+          "**One account per person, per device and per UPI ID.** Duplicate, shared, fake or purchased accounts are not allowed.",
+          "Tell us straight away at {{support_email}} if you think someone else has used your account."
+        ] },
+        { "type": "p", "text": "To enforce these limits we use technical measures, such as a device identifier and sign-in checks, as described in our Privacy Policy." }
+      ]
+    },
+    {
+      "id": "daily-pick-rules",
+      "title": "Daily pick: official rules",
+      "blocks": [
+        { "type": "sub", "text": "How to take part" },
+        { "type": "list", "items": [
+          "Each day, after watching the number of rewarded ads shown in the app, you may pick one number from the range shown in the app.",
+          "Picks close at the daily cut-off time shown in the app (Indian Standard Time). Picks made after the cut-off are not accepted.",
+          "You may earn extra picks for the same day from the spin wheel or other features shown in the app. Extra picks are valid only on the day they are earned."
+        ] },
+        { "type": "sub", "text": "How the winning number is chosen" },
+        { "type": "p", "text": "After picks close, the day's winning number is either set by Roz Pick or, if none is set, drawn at random by our system from the full number range. The current method, draw time and prize-sharing rule are always shown in the app under **Settings › How results work** before you pick. Each day's result is published once and does not change." },
+        { "type": "sub", "text": "Prizes and odds" },
+        { "type": "list", "items": [
+          "The day's prize pool is shown in the app. The share of the pool stated in the app is split equally between all players who picked the winning number. Each player receives one share, however many of their picks matched.",
+          "Your odds of picking the winning number depend on the size of the number range. For example, with a range of 1–100, each pick has a 1 in 100 chance. The amount you win also depends on how many other players picked the same number.",
+          "If nobody picks the winning number, no prize is paid for that day.",
+          "Prizes are credited to your in-app wallet after the result is announced. We will tell you in the app, and may also email you.",
+          "Prizes cannot be transferred or exchanged, except through withdrawal as described in Section 7."
+        ] },
+        { "type": "p", "text": "We may change the number of ads required, the number range, cut-off times, prize amounts or prize-sharing rules. Any change applies only to future days and is shown in the app before it takes effect." }
+      ]
+    },
+    {
+      "id": "spin-and-games",
+      "title": "Spin wheel, mini-games and coins",
+      "blocks": [
+        { "type": "list", "items": [
+          "The spin wheel and mini-games are free bonus features. Their rewards, such as extra picks or coins, are shown in the app.",
+          "Coins are virtual points. They have no cash value, cannot be bought, sold or transferred, and can only be converted into wallet balance at the rate and limits shown in the app at the time.",
+          "We may change coin rewards, conversion rates or limits, or withdraw a feature, at any time. Coins earned by cheating, bots or exploiting bugs will be removed."
+        ] }
+      ]
+    },
+    {
+      "id": "referrals",
+      "title": "Referral program",
+      "blocks": [
+        { "type": "p", "text": "You can earn referral bonuses when people you invite join and meet the activity conditions shown in the app. Referral bonuses are not paid for self-referrals, duplicate or fake accounts, accounts on the same device, or signups from incentivised, automated or misleading promotion. Do not spam people or post your code where that is not allowed. We may change or end the referral program at any time, without affecting bonuses already properly earned." }
+      ]
+    },
+    {
+      "id": "wallet",
+      "title": "Wallet and withdrawals",
+      "blocks": [
+        { "type": "list", "items": [
+          "Your wallet records prizes, referral bonuses and converted coins. It is not a bank account or a stored-value instrument, and it earns no interest.",
+          "To withdraw, you need at least the minimum amount shown in the app and a valid UPI ID registered in your own name.",
+          "Every withdrawal is reviewed before payment. We usually pay within the time shown in the app, but may take longer if we need to verify your identity or check for fraud.",
+          "Make sure your UPI details are correct. We are not responsible for money sent to an incorrect UPI ID that you gave us.",
+          "We may hold, reverse or cancel credits and withdrawals that came from fraud, abuse, a breach of these Terms or a technical error, including prizes credited by mistake."
+        ] },
+        { "type": "note", "tone": "warn", "text": "**Taxes:** prizes may be taxable under the Income-tax Act, 1961. Where the law requires, we will deduct tax at source (TDS) before paying you and may ask for your PAN. You are responsible for any other tax due on your winnings." }
+      ]
+    },
+    {
+      "id": "advertising",
+      "title": "Advertising",
+      "blocks": [
+        { "type": "p", "text": "The Service shows ads from Google AdMob and its partners. Ad availability is not guaranteed: if no ad is available, you may need to try again later. Ads are provided by third parties, and we are not responsible for their content, products or offers. You must not click or view ads in a fraudulent or artificial way. Doing so can lead to your account being closed and your rewards removed." }
+      ]
+    },
+    {
+      "id": "prohibited",
+      "title": "Prohibited conduct",
+      "blocks": [
+        { "type": "p", "text": "You agree not to:" },
+        { "type": "list", "items": [
+          "Create or use more than one account, or use another person's account or UPI ID;",
+          "Use bots, scripts, emulators, auto-clickers, modified apps, or rooted or tampered devices to play, watch ads or earn rewards;",
+          "Hide your identity, location or device using VPNs, proxies or similar tools in order to get around our limits;",
+          "Interfere with, reverse-engineer, attack or overload the Service, or try to predict or manipulate results;",
+          "Give false, misleading or someone else's information;",
+          "Harass other users or our staff, or use the Service for anything illegal, including money laundering."
+        ] }
+      ]
+    },
+    {
+      "id": "termination",
+      "title": "Suspension and termination",
+      "blocks": [
+        { "type": "p", "text": "We may suspend or close your account, and cancel or hold related rewards, if you break these Terms, if we reasonably suspect fraud or abuse, or if the law requires it. Where we can, we will tell you why, and you can appeal by writing to {{support_email}}. Balances earned legitimately before a suspension that was not caused by fraud or a breach of these Terms will be paid out, subject to the withdrawal rules." },
+        { "type": "p", "text": "You may stop using the Service and delete your account at any time from **Settings › Privacy & data › Delete my account**, or at {{website}}/delete-account/. Please withdraw your balance first: a deleted account cannot withdraw." }
+      ]
+    },
+    {
+      "id": "ip",
+      "title": "Intellectual property",
+      "blocks": [
+        { "type": "p", "text": "The Service, including the Roz Pick name, logo, design, content and software, belongs to us or our licensors. We give you a personal, non-exclusive, non-transferable and revocable licence to use the app for its intended purpose. You may not copy, modify, distribute, sell or create derivative works from it." }
+      ]
+    },
+    {
+      "id": "third-party",
+      "title": "Third-party services",
+      "blocks": [
+        { "type": "p", "text": "The Service relies on third-party services such as Google Play, Google Sign-In, Google AdMob and UPI payment networks. Your use of those services is also governed by their own terms and privacy policies. We are not responsible for outages or failures of third-party services." }
+      ]
+    },
+    {
+      "id": "disclaimers",
+      "title": "Disclaimers",
+      "blocks": [
+        { "type": "note", "tone": "warn", "text": "The Service is provided **\"as is\" and \"as available\"**. As far as the law allows, we make no warranties of any kind, express or implied, and we do not promise that the Service will be uninterrupted, error-free or free of harmful components. **No player is guaranteed to win.** Roz Pick is for entertainment and is not a source of income." }
+      ]
+    },
+    {
+      "id": "liability",
+      "title": "Limitation of liability",
+      "blocks": [
+        { "type": "p", "text": "As far as the law allows, we are not liable for any indirect, incidental, special, consequential or punitive loss, or for any loss of profits, data or goodwill, arising from your use of the Service. Our total liability for any claim is limited to the withdrawable balance in your wallet when the claim arose. Nothing in these Terms limits any liability that cannot be limited under Indian law." }
+      ]
+    },
+    {
+      "id": "indemnity",
+      "title": "Indemnity",
+      "blocks": [
+        { "type": "p", "text": "You agree to compensate us for any claims, losses or costs, including reasonable legal fees, that arise from your breach of these Terms or your misuse of the Service." }
+      ]
+    },
+    {
+      "id": "responsible-play",
+      "title": "Play responsibly",
+      "blocks": [
+        { "type": "p", "text": "Roz Pick is meant to be a fun daily habit. Take breaks, never borrow money or neglect your responsibilities because of an app, and use **Settings › Play responsibly** if you want to set limits. If you feel playing is no longer fun, stop and talk to someone you trust." }
+      ]
+    },
+    {
+      "id": "changes",
+      "title": "Changes to these Terms",
+      "blocks": [
+        { "type": "p", "text": "We may update these Terms from time to time. The \"Effective\" date at the top shows the latest version. If we make important changes, we will tell you in the app or by email before they take effect. If you keep using the Service after that, you accept the updated Terms. If you do not agree, you can delete your account." }
+      ]
+    },
+    {
+      "id": "law",
+      "title": "Governing law and disputes",
+      "blocks": [
+        { "type": "p", "text": "These Terms are governed by the laws of India. Please contact us first: most issues are resolved quickly through support or our Grievance Officer. Any dispute we cannot resolve is subject to the exclusive jurisdiction of the competent courts in India." }
+      ]
+    },
+    {
+      "id": "contact",
+      "title": "Contact & Grievance Officer",
+      "blocks": [
+        { "type": "p", "text": "Questions, complaints or appeals? Contact us using the details below. Our Grievance Officer will acknowledge your complaint within 24 hours and resolve it within 15 days." },
+        { "type": "contact" }
+      ]
+    }
+  ]
+}
