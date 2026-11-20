@@ -1,14 +1,14 @@
 {
   "slug": "terms",
   "title": "Terms & Conditions",
-  "tagline": "The rules for using Roz Pick, including the official rules of the daily pick.",
-  "version": "2.0",
+  "tagline": "No deposit. Free daily number pick, mini games & UPI rewards: the rules for using Roz Pick.",
+  "version": "2.1",
   "effective": "20 November 2026",
   "intro": "These Terms & Conditions (\"Terms\") are a legal agreement between you and {{company}} (\"Roz Pick\", \"we\", \"us\" or \"our\"). They govern your use of the Roz Pick Android app, the website {{website}} and related services (together, the \"Service\"). By creating an account or using the Service, you confirm that you have read, understood and agree to these Terms and to our Privacy Policy. If you do not agree, please do not use the Service.",
   "highlights": [
     {
       "icon": "gift-outline",
-      "title": "100% free to play",
+      "title": "No deposit, free to play",
       "text": "No purchase, deposit or entry fee. Prizes are funded by ads."
     },
     {
@@ -54,7 +54,7 @@
         {
           "type": "note",
           "tone": "info",
-          "text": "**Roz Pick is completely free.** You never pay, deposit, bet or stake money or anything of value to take part, and the app has no in-app purchases. Prizes are funded entirely by our advertising revenue. Roz Pick is not a gambling, betting or real-money gaming service."
+          "text": "**No deposit. Roz Pick is completely free:** a free daily number pick, mini games and UPI rewards. You never pay, deposit or spend money or anything of value to take part, and the app has no in-app purchases. Rewards are funded entirely by our advertising revenue."
         },
         {
           "type": "p",
@@ -233,7 +233,7 @@
         {
           "type": "note",
           "tone": "warn",
-          "text": "The Service is provided **\"as is\" and \"as available\"**. As far as the law allows, we make no warranties of any kind, express or implied, and we do not promise that the Service will be uninterrupted, error-free or free of harmful components. **No player is guaranteed to win.** Roz Pick is for entertainment and is not a source of income."
+          "text": "The Service is provided **\"as is\" and \"as available\"**. As far as the law allows, we make no warranties of any kind, express or implied, and we do not promise that the Service will be uninterrupted, error-free or free of harmful components. **Winning is never certain.** Roz Pick is for entertainment only."
         }
       ]
     },
