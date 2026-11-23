@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import F
 
 from .cache_sync import invalidate_user
 from django.utils import timezone
@@ -25,6 +26,7 @@ from .models import (
     AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, UserLocation, Wallet, Winner, WithdrawalRequest,
 )
 from . import mailer
+from .prize_split import tiers_payload
 from .security import client_ip, conf, settings_payload
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,7 @@ def app_config(request):
             # when players can expect the result - never how the number is chosen or whether it is automatic
             'result_time': auto_at,
             'winner_share_percent': cfg['WINNER_SHARE_PERCENT'],
+            'prize_tiers': tiers_payload(),  # tiered split by who picked first, see app/prize_split.py
             'min_withdrawal': cfg['MIN_WITHDRAWAL_AMOUNT'],
             'ads_for_daily_pick': cfg['DAILY_AD_LIMIT'],
             'referral': {
@@ -267,11 +270,11 @@ def winners_day(request):
                          'winning_number': None, 'prize_pool': None, 'winners': [], 'totals': None})
 
     winners, paid = [], 0.0
-    for w in Winner.objects.filter(result=result).select_related('user').order_by('-prize_amount', 'created_at'):
+    for w in Winner.objects.filter(result=result).select_related('user').order_by(F('rank').asc(nulls_last=True), '-prize_amount', 'created_at'):
         paid += float(w.prize_amount)
         name = w.user.get_full_name() or w.user.username
         winners.append({'key': f'real_{w.id}', 'kind': 'real', 'name': name, 'initials': name[:2].upper(),
-                        'prize_amount': float(w.prize_amount), 'credited': w.credited, 'is_you': w.user_id == request.user.id})
+                        'prize_amount': float(w.prize_amount), 'rank': w.rank, 'credited': w.credited, 'is_you': w.user_id == request.user.id})
     real_count = len(winners)
     if conf('SHOW_GENERATED_WINNERS'):
         for f in FakeWinner.objects.filter(result=result).order_by('rank'):

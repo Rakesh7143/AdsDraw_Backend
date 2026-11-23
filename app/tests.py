@@ -1060,7 +1060,8 @@ class SecurityAndTrustTests(BaseTestCase):
         r.status = 'announced'
         r.save()
         self.assertEqual(FakeWinner.objects.filter(result=r).count(), 0)
-        self.assertEqual(Winner.objects.get(user=a).prize_amount, Decimal('500.00'))
+        self.assertEqual(Winner.objects.get(user=a).prize_amount, Decimal('555.56'))   # first picker: 25/45
+        self.assertEqual(Winner.objects.get(user=b).prize_amount, Decimal('444.44'))   # second: 20/45
         self.assertEqual(r.total_distributed, Decimal('1000.00'))
         listed = self.api.get(f'/api/winners/by-date/?date={day.isoformat()}').data['winners']
         self.assertEqual(len(listed), 2)
@@ -2552,8 +2553,9 @@ class ExtraPicksAndPrizeTests(BaseTestCase):
         PickedNumber.objects.create(user=honest, picked_number=44, watch_date=self.today)
         self.announce(44, pool='300.00')
         self.assertEqual(Winner.objects.filter(user=cheat).count(), 1)
-        self.assertEqual(Wallet.objects.get(user=cheat).available_balance, Decimal('150.00'))
-        self.assertEqual(Wallet.objects.get(user=honest).available_balance, Decimal('150.00'))
+        # one share per person, ranked by first pick: 2 winners -> 25:20 of 300
+        self.assertEqual(Wallet.objects.get(user=cheat).available_balance, Decimal('166.67'))
+        self.assertEqual(Wallet.objects.get(user=honest).available_balance, Decimal('133.33'))
         result = Result.objects.get(date=self.today)
         self.assertEqual(result.total_winners, 2)
         self.assertEqual(result.total_distributed, Decimal('300.00'))
@@ -3130,3 +3132,50 @@ class PlayerFacingResultPrivacyTests(TestCase):
             text = body.decode()
             for leak in ('auto_random', '"source"', 'result_source', 'announced_by', 'auto_draw', 'Random draw', 'Set by admin'):
                 self.assertNotIn(leak, text)
+
+
+class PrizeSplitTests(TestCase):
+    """Tiered split by who picked first (app/prize_split.py)."""
+
+    def test_more_than_ten_winners_fixed_tiers_then_equal_rest(self):
+        from .prize_split import split_prize
+        a = split_prize(Decimal('1500'), 14)
+        self.assertEqual(a[:10], [Decimal(x) for x in ('375.00', '300.00', '225.00', '150.00', '120.00', '105.00', '75.00', '30.00', '30.00', '30.00')])
+        self.assertEqual(a[10:], [Decimal('15.00')] * 4)          # remaining 4% (60) shared by 4
+        self.assertEqual(sum(a), Decimal('1500.00'))
+
+    def test_ten_or_fewer_winners_share_whole_pool_in_same_ratio(self):
+        from .prize_split import split_prize
+        self.assertEqual(split_prize(Decimal('1500'), 1), [Decimal('1500.00')])
+        two = split_prize(Decimal('1500'), 2)                      # 25:20
+        self.assertEqual(two, [Decimal('833.34'), Decimal('666.66')])
+        for n in range(1, 11):
+            amounts = split_prize(Decimal('1500'), n)
+            self.assertEqual(sum(amounts), Decimal('1500.00'), n)
+            self.assertEqual(amounts, sorted(amounts, reverse=True), n)   # earlier rank never gets less
+
+    def test_rounding_never_loses_or_creates_money(self):
+        from .prize_split import split_prize
+        for pool in ('1000.01', '999.99', '7', '1500'):
+            for n in (1, 3, 7, 10, 11, 23, 101):
+                self.assertEqual(sum(split_prize(Decimal(pool), n)), Decimal(pool).quantize(Decimal('0.01')), (pool, n))
+
+    @override_settings(WINNER_SHARE_PERCENT=100)
+    def test_publish_ranks_by_earliest_pick_and_credits_wallets(self):
+        from .models import PickedNumber, Result, Wallet, Winner
+        day = timezone.localdate()
+        users = [CustomUser.objects.create_user(username=f'tier{i}', email=f'tier{i}@example.com', password=STRONG_PASSWORD) for i in range(3)]
+        base = timezone.now()
+        # picked in the order: user 2 first, then user 0, then user 1
+        for u, mins in ((users[2], 0), (users[0], 5), (users[1], 9)):
+            p = PickedNumber.objects.create(user=u, picked_number=42, watch_date=day)
+            PickedNumber.objects.filter(pk=p.pk).update(submitted_at=base + timedelta(minutes=mins))
+        result = Result.objects.create(date=day, winning_number=42, prize_pool=Decimal('1500'))
+        result.calculate_winners()
+        rows = list(Winner.objects.filter(result=result).order_by('rank').values_list('user__username', 'rank', 'prize_amount'))
+        # 3 winners -> 25:20:15 of 1500 = 625 / 500 / 375
+        self.assertEqual(rows, [('tier2', 1, Decimal('625.00')), ('tier0', 2, Decimal('500.00')), ('tier1', 3, Decimal('375.00'))])
+        self.assertEqual(Wallet.objects.get(user=users[2]).available_balance, Decimal('625.00'))
+        result.refresh_from_db()
+        self.assertEqual(result.total_distributed, Decimal('1500.00'))
+        self.assertEqual(self.client.get('/api/app-config/').json()['rules']['prize_tiers'], {'top': [25, 20, 15, 10, 8, 7, 5, 2, 2, 2], 'rest_percent': 4})

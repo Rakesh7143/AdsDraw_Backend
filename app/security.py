@@ -30,7 +30,7 @@ SETTINGS_REGISTRY = {
     'RESULT_ANNOUNCE_MINUTE': ('draw', 'Automatic draw minute', 'int', 5, 0, 59, ''),
     'DEFAULT_PRIZE_POOL': ('draw', 'Default daily prize pool (₹)', 'decimal', '1500.00', '1', '10000000', 'Used when no pool is set for the day.'),
     'SHOW_GENERATED_WINNERS': ('draw', 'Show generated entries on user Winners page', 'bool', True, None, None, 'Shown with a “Generated · not a real player” label, same as the admin Daily results view.'),
-    'WINNER_SHARE_PERCENT': ('draw', 'Share of prize pool paid to winners (%)', 'int', 100, 1, 100, 'Shared equally between real winners. Shown to users on “How results work”.'),
+    'WINNER_SHARE_PERCENT': ('draw', 'Share of prize pool paid to winners (%)', 'int', 100, 1, 100, 'Split by who picked first: top 10 get 25/20/15/10/8/7/5/2/2/2 %, the rest share 4% equally (10 or fewer winners: same ratio, whole pool). Shown on “How results work”.'),
     # Mini games & coins
     'GAME_DAILY_COINS_MIN': ('games', 'Daily game coins: lowest limit', 'int', 80, 0, 1000, 'Each player gets a hidden daily limit between the lowest and highest value. Players never see it.'),
     'GAME_DAILY_COINS_MAX': ('games', 'Daily game coins: highest limit', 'int', 100, 0, 1000, 'Everything from games (wins, pickups, play-time bonus) counts toward it.'),

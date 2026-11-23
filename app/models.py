@@ -8,6 +8,8 @@ from decimal import ROUND_DOWN, Decimal
 import os
 from django.db import transaction
 
+from .prize_split import split_prize  # noqa: E402
+
 class CustomUser(AbstractUser):
     """
     Custom user model with all required fields
@@ -162,9 +164,11 @@ class Result(models.Model):
     
     def calculate_winners(self):
         """
-        Share WINNER_SHARE_PERCENT of the prize pool equally between the real players
-        who picked the winning number, and credit their wallets. Nothing else is
-        listed or paid - no generated winners. Called inside publish_result's transaction.
+        Pay WINNER_SHARE_PERCENT of the prize pool to the real players who picked the winning
+        number, ranked by who picked it first, using the tiered split in app/prize_split.py
+        (top 10: 25/20/15/10/8/7/5/2/2/2 %, everyone else shares the rest equally; with 10 or
+        fewer winners the same ratio covers the whole pool). Credits their wallets.
+        Called inside publish_result's transaction.
         """
         if not self.winning_number:
             return
@@ -188,28 +192,29 @@ class Result(models.Model):
             real_count = len(by_user)
             share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
             payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
-            per_winner = (payout_pool / real_count).quantize(Decimal('0.01'), rounding=ROUND_DOWN) if real_count else Decimal('0.00')
+            # by_user keeps insertion order = earliest pick first, so index 0 is rank 1
+            amounts = split_prize(payout_pool, real_count)
             now = timezone.now()
 
-            for user_picks in by_user.values():
+            for rank, (user_picks, amount) in enumerate(zip(by_user.values(), amounts), start=1):
                 first = user_picks[0]
                 for pick in user_picks:
                     pick.is_winner = True
-                    pick.prize_amount = per_winner if pick is first else Decimal('0.00')
+                    pick.prize_amount = amount if pick is first else Decimal('0.00')
                     pick.save(update_fields=['is_winner', 'prize_amount'])
 
                 wallet, _ = Wallet.objects.select_for_update().get_or_create(user=first.user)
-                wallet.available_balance += per_winner
-                wallet.total_earned += per_winner
+                wallet.available_balance += amount
+                wallet.total_earned += amount
                 wallet.save()
 
                 Winner.objects.create(
                     user=first.user, result=self, winning_number=self.winning_number,
-                    prize_amount=per_winner, credited=True, credited_at=now,
+                    prize_amount=amount, rank=rank, credited=True, credited_at=now,
                 )
 
             self.total_winners = real_count
-            self.total_distributed = per_winner * real_count
+            self.total_distributed = sum(amounts, Decimal('0.00'))
             self.save()
 
     def save(self, *args, **kwargs):
@@ -303,6 +308,9 @@ class Winner(models.Model):
         max_digits=12,
         decimal_places=2
     )
+
+    # 1 = picked the winning number first. Decides the prize share (see app/prize_split.py).
+    rank = models.PositiveSmallIntegerField(null=True, blank=True)
 
     credited = models.BooleanField(default=False)
 

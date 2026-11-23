@@ -2,7 +2,7 @@
   "slug": "terms",
   "title": "Terms & Conditions",
   "tagline": "No deposit. Free daily number pick, mini games & UPI rewards: the rules for using Roz Pick.",
-  "version": "2.1",
+  "version": "2.2",
   "effective": "20 November 2026",
   "intro": "These Terms & Conditions (\"Terms\") are a legal agreement between you and {{company}} (\"Roz Pick\", \"we\", \"us\" or \"our\"). They govern your use of the Roz Pick Android app, the website {{website}} and related services (together, the \"Service\"). By creating an account or using the Service, you confirm that you have read, understood and agree to these Terms and to our Privacy Policy. If you do not agree, please do not use the Service.",
   "highlights": [
@@ -104,7 +104,7 @@
         {
           "type": "list",
           "items": [
-            "The day's prize pool is shown in the app. The share of the pool stated in the app is split equally between all players who picked the winning number. Each player receives one share, however many of their picks matched.",
+            "The day's prize pool is shown in the app. Winners are ranked by **who picked the winning number first**. The top 10 receive 25%, 20%, 15%, 10%, 8%, 7%, 5%, 2%, 2% and 2% of the prize share shown in the app, and every other winner shares the remaining 4% equally. If there are 10 or fewer winners, the same proportions are applied to them so the whole prize share is paid. Each player is ranked once, however many of their picks matched.",
             "If nobody picks the winning number, no prize is paid for that day.",
             "Prizes are credited to your in-app wallet after the result is announced. We will tell you in the app, and may also email you.",
             "Prizes cannot be transferred or exchanged, except through withdrawal as described in Section 7."
