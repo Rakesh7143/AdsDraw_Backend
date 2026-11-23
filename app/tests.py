@@ -1,4 +1,5 @@
 import json
+import tempfile
 from datetime import timedelta
 from decimal import Decimal
 from unittest import mock
@@ -347,7 +348,7 @@ class WithdrawalTests(BaseTestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         withdrawal_id = self.request_withdrawal()
         proof = SimpleUploadedFile('proof.pdf', b'%PDF-1.4 test', content_type='application/pdf')
-        with mock.patch('app.views.send_payment_confirmation_email', return_value=True) as send:
+        with mock.patch('app.views.mailer.withdrawal_paid', return_value=True) as send:
             response = self.admin_api.post(f'/api/admin/withdrawal/{withdrawal_id}/upload-proof/',
                                            {'proof_file': proof}, format='multipart')
         self.assertEqual(response.status_code, 201, response.content)
@@ -2824,6 +2825,115 @@ class AppEmailTests(BaseTestCase):
         self.assertIn('asha@upi', admin_mail[0].body)
         approve_withdrawal(w.pk, make_user('payadmin', is_superuser=True))
         self.assertTrue(any('Withdrawal approved' in s for s in self.subjects('player@example.com')))
+
+    def _payout(self):
+        from .services import create_withdrawal_request
+        Wallet.objects.filter(user=self.user).update(available_balance=Decimal('500.00'), upi_id='asha@upi')
+        w = create_withdrawal_request(self.user, Decimal('300.00'))
+        mail.outbox.clear()
+        return w, self.as_user(make_user('payboss', is_superuser=True, is_staff=True))
+
+    def _upload_proof(self, w, api):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        with tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+            return api.post(f'/api/admin/withdrawal/{w.pk}/upload-proof/',
+                            {'proof_file': SimpleUploadedFile('proof.pdf', b'%PDF-1.4 test')}, format='multipart')
+
+    def test_withdrawal_paid_mail_has_text_html_and_proof(self):
+        w, api = self._payout()
+        res = self._upload_proof(w, api)
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertTrue(res.data['email_sent'])
+        self.assertEqual(len(mail.outbox), 1)
+        m = mail.outbox[0]
+        self.assertEqual(m.to, ['player@example.com'])
+        self.assertIn('Withdrawal paid – ₹300', m.subject)
+        self.assertIn('asha@upi', m.body)
+        self.assertNotIn('<', m.body)  # real plain text
+        self.assertEqual(m.alternatives[0][1], 'text/html')
+        self.assertIn('proof is attached', m.body)
+        self.assertEqual([tuple(a) for a in m.attachments],
+                         [(f'payment-proof-{w.pk}.pdf', b'%PDF-1.4 test', 'application/pdf')])
+        # replacing the proof later does not email again
+        res = self._upload_proof(w, api)
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertFalse(res.data['email_sent'])
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_withdrawal_paid_mail_without_readable_proof_still_goes_out(self):
+        from . import mailer
+        from .models import PaymentProof
+        w, _ = self._payout()
+        with self.assertLogs('app.mailer', 'ERROR'):
+            self.assertTrue(mailer.withdrawal_paid(w, PaymentProof(withdrawal=w, proof_file='payment_proofs/gone.png')))
+        self.assertEqual(mail.outbox[0].attachments, [])
+        self.assertNotIn('attached', mail.outbox[0].body)
+
+    def test_withdrawal_rejected_mail(self):
+        w, api = self._payout()
+        res = api.post(f'/api/admin/withdrawal/{w.pk}/reject/', {'reason': 'UPI <b>name</b> mismatch'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertTrue(res.data['email_sent'])
+        m = mail.outbox[0]
+        self.assertIn('Withdrawal not approved – ₹300', m.subject)
+        self.assertIn('Reason: UPI <b>name</b> mismatch', m.body)
+        self.assertIn('UPI &lt;b&gt;name&lt;/b&gt; mismatch', m.alternatives[0][0])
+
+    def test_withdrawal_rejected_mail_without_reason_or_address(self):
+        w, api = self._payout()
+        self.assertEqual(api.post(f'/api/admin/withdrawal/{w.pk}/reject/', {}, format='json').status_code, 200)
+        self.assertNotIn('Reason:', mail.outbox[0].body)
+        mail.outbox.clear()
+        CustomUser.objects.filter(pk=self.user.pk).update(email='')
+        WithdrawalRequest.objects.filter(pk=w.pk).update(status='pending')
+        res = api.post(f'/api/admin/withdrawal/{w.pk}/reject/', {}, format='json')
+        self.assertFalse(res.data['email_sent'])
+        self.assertEqual(mail.outbox, [])
+
+    def test_payout_mail_failure_is_logged_and_does_not_break_the_payout(self):
+        w, api = self._payout()
+        with mock.patch('app.mailer.EmailMultiAlternatives.send', side_effect=OSError('smtp down')), \
+                self.assertLogs('app.mailer', 'ERROR'):
+            self.assertEqual(self._upload_proof(w, api).status_code, 201)
+        self.assertEqual(WithdrawalRequest.objects.get(pk=w.pk).status, 'paid')
+
+    @override_settings(EMAIL_ASYNC=True)
+    def test_payout_mails_do_not_wait_for_the_mail_server(self):
+        w, api = self._payout()
+        with mock.patch('app.mailer.threading.Thread') as thread, mock.patch('app.mailer._transmit') as transmit:
+            with self.captureOnCommitCallbacks(execute=True):
+                api.post(f'/api/admin/withdrawal/{w.pk}/reject/', {'reason': 'x'}, format='json')
+            transmit.assert_not_called()
+            thread.assert_called_once()
+            thread.call_args.kwargs['target'](*thread.call_args.kwargs['args'])
+            transmit.assert_called_once()
+
+    @override_settings(SUPPORT_EMAILS=['ops@example.com'])
+    def test_support_message_mail(self):
+        res = self.as_user(self.user).post('/api/support/', {
+            'email': 'me@example.com', 'message': 'Line one\n<script>x</script>'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        m = mail.outbox[0]
+        self.assertEqual(m.to, ['ops@example.com'])
+        self.assertIn('@mailer_user', m.subject)
+        self.assertIn('Line one\n<script>x</script>', m.body)
+        self.assertIn('me@example.com', m.body)
+        self.assertNotIn('<script>', m.alternatives[0][0])
+
+    @override_settings(SUPPORT_EMAILS=['ops@example.com'], EMAIL_ASYNC=True)
+    def test_support_and_reset_link_report_real_failures(self):
+        admin = self.as_user(make_user('linkboss', is_superuser=True, is_staff=True))
+        with mock.patch('app.mailer.EmailMultiAlternatives.send', side_effect=OSError('smtp down')):
+            res = self.as_user(self.user).post('/api/support/', {'message': 'hello'}, format='json')
+            self.assertEqual(res.status_code, 500)
+            res = admin.post(f'/api/admin/users/{self.user.pk}/reset-link/', {'send_email': True}, format='json')
+            self.assertEqual(res.status_code, 502)
+
+    def test_reset_link_mail_is_branded_and_clickable(self):
+        admin = self.as_user(make_user('linkboss', is_superuser=True, is_staff=True))
+        link = admin.post(f'/api/admin/users/{self.user.pk}/reset-link/', {'send_email': True}, format='json').data['link']
+        self.assertIn(link, mail.outbox[0].body)
+        self.assertIn(f'href="{link}"', mail.outbox[0].alternatives[0][0])
 
     def test_referral_bonus_and_withdrawal_ready(self):
         from .services import credit_wallet, process_referral_bonus

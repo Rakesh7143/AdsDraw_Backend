@@ -56,6 +56,14 @@
             </td>
           </tr>
           {% endif %}
+          {% if link %}
+          <tr>
+            <td style="padding:14px 28px;">
+              <a href="{{ link }}" style="display:inline-block;background:#5E72E4;color:#FFFFFF;text-decoration:none;font-size:15px;font-weight:bold;border-radius:10px;padding:13px 22px;">{{ link_label }}</a>
+              <p style="margin:12px 0 0 0;font-size:12px;line-height:1.5;color:#8898AA;word-break:break-all;">Button not working? Open this link: <a href="{{ link }}" style="color:#5E72E4;">{{ link }}</a></p>
+            </td>
+          </tr>
+          {% endif %}
           {% if warning %}
           <tr>
             <td style="padding:10px 28px;">

@@ -1,8 +1,11 @@
 """
-Roz Pick emails to users and admins, sent with Django's send_mail (plain text + branded HTML).
+Every Roz Pick email to users and admins (plain text + branded HTML). Other modules must send
+through this one, not through django.core.mail directly.
 
-* Never raises and never slows a request: with EMAIL_ASYNC (default on) the mail goes out in a
+* send(): never raises and never slows a request: with EMAIL_ASYNC (default on) the mail goes out in a
   background thread after the database transaction commits, so a rolled-back action sends nothing.
+* send_now(): sends during the request and raises on failure. Only for mails where the caller must
+  report the real outcome to the person waiting (support message, admin reset link).
 * `optional=True` mails (wins, bonuses, welcome, "you can withdraw") respect the user's
   Settings › Email updates switch. Security and money mails always go out.
 
@@ -13,20 +16,28 @@ Event -> function
   login from a new device          new_device_login
   withdrawal requested             withdrawal_requested (+ admins: withdrawal_requested_admin)
   withdrawal approved              withdrawal_approved
+  withdrawal paid (proof attached) withdrawal_paid
+  withdrawal rejected              withdrawal_rejected
   account deleted                  account_deleted
   draw won                         prize_won
   referral bonus credited          referral_bonus
   wallet reached the minimum       withdrawal_ready
   blocked / unblocked by an admin  account_blocked / account_unblocked
   draw published                   admin_draw_summary (admins)
+
+Sent right away, so a failure can be shown
+  one-time codes                   send_code
+  reset link made by an admin      password_reset_link
+  support form                     support_message (support inbox)
 """
 import logging
+import os
 import threading
 from datetime import datetime
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives, send_mail
 from django.db import transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
@@ -61,56 +72,83 @@ def _now():
     return timezone.localtime().strftime('%d %b %Y, %I:%M %p')
 
 
-def _deliver(to, subject, text, html):
+def _recipients(to):
+    recipients = [to] if isinstance(to, str) else (to or [])
+    return [r for r in recipients if r and '@' in r]
+
+
+def _compose(subject, heading, lines, *, name='there', icon='', highlight=None, highlight_label='',
+             tone='primary', rows=None, warning='', cta='', link='', link_label='', optional=False, preheader=''):
+    """Returns (subject, plain text, html)."""
+    support = _cfg('SUPPORT_EMAIL_PUBLIC', '') or 'support@adsdraw.in'
+    bg, fg = TONES.get(tone, TONES['primary'])
+    html = render_to_string('emails/base.html', {
+        'subject': subject, 'heading': heading, 'lines': lines, 'name': name, 'icon': icon,
+        'highlight': highlight, 'highlight_label': highlight_label, 'highlight_bg': bg, 'highlight_fg': fg,
+        'rows': rows or [], 'warning': warning, 'cta_text': cta, 'link': link, 'link_label': link_label,
+        'optional': optional, 'support': support,
+        'year': datetime.now().year, 'preheader': preheader or (lines[0] if lines else heading),
+    })
+    text_parts = [f'Hi {name},', '', *lines]
+    if highlight:
+        text_parts += ['', f'{highlight_label}: {highlight}']
+    text_parts += [f'{label}: {value}' for label, value in (rows or [])]
+    if link:
+        text_parts += ['', f'{link_label}:', link]
+    if warning:
+        text_parts += ['', warning]
+    if cta:
+        text_parts += ['', f'Next: {cta}']
+    text_parts += ['', '— The Roz Pick team', f'Support: {support}']
+    return f'{subject} · Roz Pick', '\n'.join(text_parts), html
+
+
+def _transmit(to, subject, text, html, attachments=()):
+    """Hand one email to the mail server. `attachments` is [(file name, bytes)]. Raises on failure."""
+    message = EmailMultiAlternatives(subject, text, settings.DEFAULT_FROM_EMAIL, to)
+    message.attach_alternative(html, 'text/html')
+    for filename, content in attachments:
+        message.attach(filename, content)  # content type is guessed from the file name
+    message.send(fail_silently=False)
+
+
+def _deliver(to, subject, text, html, attachments=()):
     try:
-        send_mail(subject, text, settings.DEFAULT_FROM_EMAIL, to, html_message=html, fail_silently=False)
+        _transmit(to, subject, text, html, attachments)
     except Exception:
         logger.exception('Email "%s" to %s failed', subject, to)
 
 
-def send(to, subject, heading, lines, *, name='there', icon='', highlight=None, highlight_label='',
-         tone='primary', rows=None, warning='', cta='', optional=False, user=None, preheader=''):
-    """Build and send one email. `to` is an address or a list. Returns True if it was queued."""
+def send(to, subject, heading, lines, *, optional=False, user=None, attachments=(), **content):
+    """Queue one email. `to` is an address or a list; `content` goes to _compose().
+    Returns True if it was queued (delivery problems are only logged)."""
     try:
         if user is not None:
             if optional and not getattr(user, 'email_updates', True):
                 return False
             if not user.is_active and optional:
                 return False
-        recipients = [to] if isinstance(to, str) else [t for t in (to or []) if t]
-        recipients = [r for r in recipients if r and '@' in r]
+        recipients = _recipients(to)
         if not recipients:
             return False
-        support = _cfg('SUPPORT_EMAIL_PUBLIC', '') or 'support@adsdraw.in'
-        bg, fg = TONES.get(tone, TONES['primary'])
-        ctx = {
-            'subject': subject, 'heading': heading, 'lines': lines, 'name': name, 'icon': icon,
-            'highlight': highlight, 'highlight_label': highlight_label, 'highlight_bg': bg, 'highlight_fg': fg,
-            'rows': rows or [], 'warning': warning, 'cta_text': cta, 'optional': optional, 'support': support,
-            'year': datetime.now().year, 'preheader': preheader or (lines[0] if lines else heading),
-        }
-        html = render_to_string('emails/base.html', ctx)
-        text_parts = [f'Hi {name},', '', *lines]
-        if highlight:
-            text_parts += ['', f'{highlight_label}: {highlight}']
-        text_parts += [f'{label}: {value}' for label, value in (rows or [])]
-        if warning:
-            text_parts += ['', warning]
-        if cta:
-            text_parts += ['', f'Next: {cta}']
-        text_parts += ['', '— The Roz Pick team', f'Support: {support}']
-        text = '\n'.join(text_parts)
-        full_subject = f'{subject} · Roz Pick'
+        message = (recipients, *_compose(subject, heading, lines, optional=optional, **content), tuple(attachments))
 
         if getattr(settings, 'EMAIL_ASYNC', True):
-            transaction.on_commit(lambda: threading.Thread(
-                target=_deliver, args=(recipients, full_subject, text, html), daemon=True).start())
+            transaction.on_commit(lambda: threading.Thread(target=_deliver, args=message, daemon=True).start())
         else:
-            _deliver(recipients, full_subject, text, html)
+            _deliver(*message)
         return True
     except Exception:
         logger.exception('Could not prepare email "%s"', subject)
         return False
+
+
+def send_now(to, subject, heading, lines, **content):
+    """Send one email before returning. Raises if it fails, so the caller can report it."""
+    recipients = _recipients(to)
+    if not recipients:
+        raise ValueError(f'No valid recipient for email "{subject}"')
+    _transmit(recipients, *_compose(subject, heading, lines, **content))
 
 
 def send_code(email, purpose, code, minutes=10):
@@ -210,6 +248,15 @@ def account_unblocked(user):
     ], name=_name(user), icon='✅', cta='Sign in and pick today’s number.', user=user)
 
 
+def password_reset_link(user, link, hours):
+    """Reset link made by an admin. Sent right away; raises if it fails."""
+    send_now(user.email, 'Reset your password', 'Set a new password', [
+        f'Use this link to set a new password for your Roz Pick account @{user.username}. '
+        f'It works once and is valid for {hours} hours.',
+    ], name=_name(user), icon='🔑', link=link, link_label='Set a new password',
+        warning='If you did not ask for this, you can ignore this email. Never share this link with anyone.')
+
+
 # ── money ────────────────────────────────────────────────
 def _sla():
     return _cfg('PAYOUT_SLA_HOURS', 24)
@@ -241,6 +288,43 @@ def withdrawal_approved(w):
         'You’ll get one more email with the payment proof once it is sent.',
     ], name=_name(u), highlight=_inr(w.amount), highlight_label='Approved amount', tone='success',
         rows=[('Request ID', f'#{w.id}'), ('UPI ID', w.payment_details or '—')], user=u)
+
+
+def _proof_attachment(w, proof):
+    """[(file name, bytes)] for the payment proof, or [] if it can't be read (the mail still goes out)."""
+    if not proof or not proof.proof_file:
+        return []
+    try:
+        with proof.proof_file.storage.open(proof.proof_file.name, 'rb') as f:
+            ext = os.path.splitext(proof.proof_file.name)[1]
+            return [(f'payment-proof-{w.id}{ext}', f.read())]
+    except Exception:
+        logger.exception('Could not attach the payment proof of withdrawal %s', w.id)
+        return []
+
+
+def withdrawal_paid(w, proof=None):
+    u = w.user
+    attachments = _proof_attachment(w, proof)
+    paid_at = timezone.localtime(w.paid_at).strftime('%d %b %Y, %I:%M %p') if w.paid_at else _now()
+    return send(u.email, f'Withdrawal paid – {_inr(w.amount)}', 'Your money has been sent 💸', [
+        'Your withdrawal has been paid to your UPI ID. Please check your UPI app or bank account.',
+        'The payment proof is attached to this email.' if attachments
+        else 'You can see the payment proof in the app under Payout history.',
+    ], name=_name(u), highlight=_inr(w.amount), highlight_label='Amount paid', tone='success',
+        rows=[('Request ID', f'#{w.id}'), ('UPI ID', w.payment_details or '—'), ('Paid', paid_at)],
+        cta=f'If the money has not arrived after some time, contact support with request ID #{w.id}.',
+        user=u, attachments=attachments)
+
+
+def withdrawal_rejected(w, reason=''):
+    u = w.user
+    return send(u.email, f'Withdrawal not approved – {_inr(w.amount)}', 'Your withdrawal was not approved', [
+        f'We could not approve your withdrawal request of {_inr(w.amount)}. '
+        'Any deducted amount is back in your wallet.',
+    ], name=_name(u), icon='❌', rows=[('Request ID', f'#{w.id}'), ('Amount', _inr(w.amount))],
+        warning=f'Reason: {reason}' if reason else '',
+        cta=f'If you think this is a mistake, contact support with request ID #{w.id}.', user=u)
 
 
 def prize_won(user, amount, number, day):
@@ -293,3 +377,12 @@ def admin_draw_summary(result, day, pending_count, pending_amount):
         ('Prize pool', _inr(result.prize_pool)), ('Paid to winners', _inr(result.total_distributed)),
         ('Withdrawals waiting', f'{pending_count} ({_inr(pending_amount)})'),
     ], cta='Check Admin › Daily results and Payouts.')
+
+
+def support_message(user, reply_email, message):
+    """Support form -> support inbox. Sent right away; raises if it fails."""
+    send_now(settings.SUPPORT_EMAILS, f'Support request from @{user.username}', 'New support request',
+             message.splitlines(), name='support team', icon='💬', preheader=message[:120], rows=[
+        ('User', f'@{user.username} (ID: {user.id})'), ('Name', user.get_full_name() or 'N/A'),
+        ('Reply to', reply_email or 'N/A'), ('Sent', _now()),
+    ])

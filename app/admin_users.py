@@ -11,7 +11,6 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.shortcuts import render
@@ -394,17 +393,10 @@ def admin_reset_link(request, user_id):
         if not user.email:
             return _err('This user has no email address. Share the link instead.')
         try:
-            send_mail(
-                'Reset your Roz Pick password',
-                f'Hi {user.first_name or user.username},\n\nUse this link to set a new password '
-                f'(valid for {hours} hours):\n\n{link}\n\nIf you did not ask for this, you can ignore this email.\n\n— Roz Pick',
-                settings.DEFAULT_FROM_EMAIL,
-                [user.email],
-                fail_silently=False,
-            )
+            mailer.password_reset_link(user, link, hours)
             emailed = True
-        except Exception as e:  # SMTP not configured, etc.
-            logger.warning('Reset email failed for %s: %s', user.username, e)
+        except Exception:  # SMTP not configured, etc.
+            logger.exception('Reset email failed for %s', user.username)
             return _err('Could not send the email (check EMAIL settings). You can still share the link.', 502)
 
     audit(request, 'user.reset_link', user, f'Reset link for {user.username}' + (' (emailed)' if emailed else ''), emailed=emailed)

@@ -13,7 +13,6 @@ from django.contrib.auth.hashers import make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.mail import send_mail
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Max, Min, Q, Sum
@@ -33,7 +32,6 @@ from google.oauth2 import id_token as google_id_token
 from . import mailer
 from .cache_keys import CacheKeys
 from .draw_service import DrawError, maybe_auto_announce, pick_close_time, publish_result
-from .email_service import send_payment_confirmation_email, send_withdrawal_rejection_email
 from .models import *
 from .serializers import *
 from .services import (
@@ -2607,10 +2605,8 @@ def upload_payment_proof(request, withdrawal_id):
         return Response({'error': 'Upload failed. Please try again.'},
                         status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-    # Email only the first time the withdrawal becomes paid
-    email_sent = False
-    if newly_paid and withdrawal.user.email:
-        email_sent = send_payment_confirmation_email(withdrawal, payment_proof)
+    # Email only the first time the withdrawal becomes paid. Sent in the background: email_sent means queued.
+    email_sent = mailer.withdrawal_paid(withdrawal, payment_proof) if newly_paid else False
 
     invalidate_dashboard_cache(withdrawal.user_id)
 
@@ -2631,17 +2627,15 @@ def reject_withdrawal(request, withdrawal_id):
     """
     Reject a withdrawal (refunding the wallet if it was approved) and email the user.
     """
-    reason = (request.data.get('reason') or '').strip() or 'Your withdrawal request has been rejected.'
+    reason = (request.data.get('reason') or '').strip()
 
     try:
-        withdrawal = reject_withdrawal_request(withdrawal_id, reason=(request.data.get('reason') or '').strip())
+        withdrawal = reject_withdrawal_request(withdrawal_id, reason=reason)
         audit(request, 'payout.reject', withdrawal, f'Rejected payout #{withdrawal.id} ({withdrawal.amount})', reason=request.data.get('reason', ''))
     except ServiceError as exc:
         return service_error_response(exc)
 
-    email_sent = False
-    if withdrawal.user.email:
-        email_sent = send_withdrawal_rejection_email(withdrawal, reason)
+    email_sent = mailer.withdrawal_rejected(withdrawal, reason)  # sent in the background: True means queued
 
     invalidate_dashboard_cache(withdrawal.user_id)
 
@@ -2832,16 +2826,8 @@ def support_request(request):
         logger.error("SUPPORT_EMAILS is not configured")
         return Response({'error': 'Support is temporarily unavailable. Please try again later.'}, status=503)
 
-    subject = f"Roz Pick Support - from {user.username}"
-    body = (
-        f"User: {user.username} (ID: {user.id})\n"
-        f"Name: {user.get_full_name() or 'N/A'}\n"
-        f"Email: {email}\n"
-        f"Message:\n{message}"
-    )
-
     try:
-        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, settings.SUPPORT_EMAILS)
+        mailer.support_message(user, email, message)
     except Exception:
         logger.exception("Support email failed")
         return Response({'error': 'Failed to send email. Please try again later.'}, status=500)
