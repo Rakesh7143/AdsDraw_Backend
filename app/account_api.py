@@ -25,7 +25,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from .models import (
     AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, UserLocation, Wallet, Winner, WithdrawalRequest,
 )
-from . import mailer
+from . import mail_outbox, mailer
 from .prize_split import tiers_payload
 from .security import client_ip, conf, settings_payload
 
@@ -225,6 +225,7 @@ def anonymise_account(user):
     """
     with transaction.atomic():
         uid = user.pk
+        mail_outbox.forget(user.email)  # unsent mail holds personal details
         if user.profile_pic:
             user.profile_pic.delete(save=False)
         user.username = f'deleted_{uid}'

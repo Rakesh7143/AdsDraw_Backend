@@ -29,7 +29,7 @@ the admin settings.
 ```bash
 docker compose exec backend python manage.py migrate
 ```
-(django-axes adds its own tables.)
+(django-axes adds its own tables; failed emails wait for a retry in `app_emailoutbox`.)
 
 ## 2. Unlock an account early (if a real user gets locked)
 ```bash

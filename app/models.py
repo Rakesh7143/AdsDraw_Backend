@@ -166,8 +166,10 @@ class Result(models.Model):
         """
         Pay WINNER_SHARE_PERCENT of the prize pool to the real players who picked the winning
         number, ranked by who picked it first, using the tiered split in app/prize_split.py
-        (top 10: 25/20/15/10/8/7/5/2/2/2 %, everyone else shares the rest equally; with 10 or
-        fewer winners the same ratio covers the whole pool). Credits their wallets.
+        (top 10: 25/20/15/10/8/7/5/2/2/2 %, everyone else shares the rest equally; with 11 or
+        fewer winners the same ratio covers the whole pool; with more than 50 everyone gets the
+        same). Credits their wallets. Anyone the pool is too small to pay (a share of 0) is not
+        recorded as a winner.
         Called inside publish_result's transaction.
         """
         if not self.winning_number:
@@ -189,11 +191,10 @@ class Result(models.Model):
             by_user = {}
             for pick in picks:
                 by_user.setdefault(pick.user_id, []).append(pick)
-            real_count = len(by_user)
             share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
             payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
             # by_user keeps insertion order = earliest pick first, so index 0 is rank 1
-            amounts = split_prize(payout_pool, real_count)
+            amounts = [a for a in split_prize(payout_pool, len(by_user)) if a > 0]
             now = timezone.now()
 
             for rank, (user_picks, amount) in enumerate(zip(by_user.values(), amounts), start=1):
@@ -213,7 +214,7 @@ class Result(models.Model):
                     prize_amount=amount, rank=rank, credited=True, credited_at=now,
                 )
 
-            self.total_winners = real_count
+            self.total_winners = len(amounts)
             self.total_distributed = sum(amounts, Decimal('0.00'))
             self.save()
 
@@ -932,3 +933,25 @@ class UserLocation(models.Model):
 
     def __str__(self):
         return f'{self.user_id}: {self.gps_city or self.ip_city or "?"}'
+
+
+class EmailOutbox(models.Model):
+    """An email waiting to be sent or retried (app/mail_outbox.py). Deleted once it is sent."""
+    to = models.JSONField()  # list of addresses
+    subject = models.CharField(max_length=300)
+    text = models.TextField()
+    html = models.TextField()
+    attachments = models.JSONField(default=list, blank=True)  # [[file name, path in media storage]]
+    status = models.CharField(max_length=10, default='pending', choices=[('pending', 'Pending'), ('failed', 'Failed')])
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+    last_error = models.CharField(max_length=300, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'unsent email'
+        indexes = [models.Index(fields=['status', 'next_attempt_at'], name='email_outbox_due')]
+
+    def __str__(self):
+        return f'{self.subject} ({self.status})'

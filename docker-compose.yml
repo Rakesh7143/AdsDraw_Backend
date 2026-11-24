@@ -51,13 +51,17 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Publishes the daily result at the auto time if the admin has not announced it.
+  # Publishes the daily result at the auto time if the admin has not announced it, cleans up old
+  # history once a day and retries emails that could not be sent.
   # (The API also triggers this lazily; the scheduler makes it exact even with no traffic.)
   # Note: use Postgres in production - a SQLite file inside each container is not shared.
   scheduler:
     build: .
     container_name: addraw-scheduler
     command: python manage.py announce_results --loop --interval 30
+    volumes:
+      # It also retries failed emails, and needs the payment proofs to attach them
+      - media_volume:/app/media:ro
     env_file:
       - .env
     environment:

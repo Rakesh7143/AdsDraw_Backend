@@ -16,6 +16,7 @@ from .models import (
     AdWatch,
     CustomUser,
     DeviceFingerprint,
+    EmailOutbox,
     ExtraPickChance,
     PickedNumber,
     Referral,
@@ -2892,15 +2893,16 @@ class AppEmailTests(BaseTestCase):
 
     def test_payout_mail_failure_is_logged_and_does_not_break_the_payout(self):
         w, api = self._payout()
-        with mock.patch('app.mailer.EmailMultiAlternatives.send', side_effect=OSError('smtp down')), \
-                self.assertLogs('app.mailer', 'ERROR'):
+        with mock.patch('app.mail_outbox.EmailMultiAlternatives.send', side_effect=OSError('smtp down')), \
+                self.assertLogs('app.mail_outbox', 'WARNING'):
             self.assertEqual(self._upload_proof(w, api).status_code, 201)
         self.assertEqual(WithdrawalRequest.objects.get(pk=w.pk).status, 'paid')
 
     @override_settings(EMAIL_ASYNC=True)
     def test_payout_mails_do_not_wait_for_the_mail_server(self):
         w, api = self._payout()
-        with mock.patch('app.mailer.threading.Thread') as thread, mock.patch('app.mailer._transmit') as transmit:
+        with mock.patch('app.mail_outbox.threading.Thread') as thread, \
+                mock.patch('app.mail_outbox.connection'), mock.patch('app.mail_outbox.transmit') as transmit:
             with self.captureOnCommitCallbacks(execute=True):
                 api.post(f'/api/admin/withdrawal/{w.pk}/reject/', {'reason': 'x'}, format='json')
             transmit.assert_not_called()
@@ -2923,7 +2925,7 @@ class AppEmailTests(BaseTestCase):
     @override_settings(SUPPORT_EMAILS=['ops@example.com'], EMAIL_ASYNC=True)
     def test_support_and_reset_link_report_real_failures(self):
         admin = self.as_user(make_user('linkboss', is_superuser=True, is_staff=True))
-        with mock.patch('app.mailer.EmailMultiAlternatives.send', side_effect=OSError('smtp down')):
+        with mock.patch('app.mail_outbox.EmailMultiAlternatives.send', side_effect=OSError('smtp down')):
             res = self.as_user(self.user).post('/api/support/', {'message': 'hello'}, format='json')
             self.assertEqual(res.status_code, 500)
             res = admin.post(f'/api/admin/users/{self.user.pk}/reset-link/', {'send_email': True}, format='json')
@@ -2989,6 +2991,180 @@ class AppEmailTests(BaseTestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(mail.outbox[-1].to, ['player@example.com'])
         self.assertIn('₹42', mail.outbox[-1].body)
+
+
+class MailRetryTests(BaseTestCase):
+    """Emails that could not be sent wait in EmailOutbox and are retried."""
+
+    def setUp(self):
+        super().setUp()
+        mail.outbox.clear()
+        self.user = make_user('retry_user', email='player@example.com')
+
+    def fail(self, exc):
+        return mock.patch('app.mail_outbox.EmailMultiAlternatives.send', side_effect=exc)
+
+    def queue(self, exc=OSError('smtp down'), **kw):
+        from . import mailer
+        with self.fail(exc):
+            self.assertTrue(mailer.send('player@example.com', 'Hello', 'Hello', ['Line'], **kw))
+        return EmailOutbox.objects.get()
+
+    def make_due(self):
+        EmailOutbox.objects.update(next_attempt_at=timezone.now())
+
+    def test_sent_mail_leaves_nothing_behind(self):
+        from . import mailer
+        mailer.send('player@example.com', 'Hello', 'Hello', ['Line'])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertFalse(EmailOutbox.objects.exists())
+
+    def test_failed_mail_is_kept_and_sent_once_the_server_is_back(self):
+        from . import mail_outbox
+        row = self.queue()
+        self.assertEqual((row.status, row.attempts), ('pending', 1))
+        self.assertIn('smtp down', row.last_error)
+        self.assertEqual(mail_outbox.process_due(), 0)  # not due yet
+        self.assertEqual(mail.outbox, [])
+        self.make_due()
+        self.assertEqual(mail_outbox.process_due(), 1)
+        self.assertEqual(mail.outbox[0].to, ['player@example.com'])
+        self.assertEqual(mail.outbox[0].alternatives[0][1], 'text/html')
+        self.assertFalse(EmailOutbox.objects.exists())
+        self.assertEqual(mail_outbox.process_due(), 0)  # only once
+
+    def test_delays_grow_then_it_gives_up_and_the_admin_can_requeue(self):
+        from django.contrib.admin.sites import site
+        from . import mail_outbox
+        row = self.queue()
+        with self.fail(OSError('smtp down')):
+            for n, delay in enumerate(mail_outbox.RETRY_DELAYS, start=1):
+                row.refresh_from_db()
+                self.assertEqual((row.status, row.attempts), ('pending', n))
+                self.assertAlmostEqual((row.next_attempt_at - timezone.now()).total_seconds(), delay.total_seconds(), delta=20)
+                self.make_due()
+                mail_outbox.process_due()
+            row.refresh_from_db()
+            self.assertEqual((row.status, row.attempts), ('failed', mail_outbox.MAX_ATTEMPTS))
+            self.make_due()
+            self.assertEqual(mail_outbox.attempt(row.pk), 'skipped')
+        self.assertGreater(sum(mail_outbox.RETRY_DELAYS, timedelta()), timedelta(hours=24))  # outlives Gmail's daily limit
+        with mock.patch('django.contrib.admin.ModelAdmin.message_user'):
+            site._registry[EmailOutbox].try_again(None, EmailOutbox.objects.all())
+        self.assertEqual(mail_outbox.process_due(), 1)
+
+    def test_unknown_address_is_not_retried_but_a_gmail_limit_is(self):
+        import smtplib
+        bad = smtplib.SMTPRecipientsRefused({'player@example.com': (550, b'5.1.1 The email account does not exist')})
+        self.assertEqual(self.queue(bad).status, 'failed')
+        EmailOutbox.objects.all().delete()
+        limit = smtplib.SMTPDataError(550, b'5.4.5 Daily user sending limit exceeded')
+        self.assertEqual(self.queue(limit).status, 'pending')
+        EmailOutbox.objects.all().delete()
+        limit = smtplib.SMTPRecipientsRefused({'player@example.com': (550, b'5.4.5 Daily user sending limit exceeded')})
+        self.assertEqual(self.queue(limit).status, 'pending')
+        EmailOutbox.objects.all().delete()
+        import ssl
+        self.assertEqual(self.queue(ssl.SSLCertVerificationError('bad cert')).status, 'pending')
+
+    def test_one_mail_is_claimed_by_one_worker_and_freed_if_it_dies(self):
+        from . import mail_outbox
+        row = self.queue()
+        self.make_due()
+        with mock.patch('app.mail_outbox.transmit', side_effect=lambda *a: self.assertEqual(mail_outbox.attempt(row.pk), 'skipped')):
+            self.assertEqual(mail_outbox.attempt(row.pk), 'sent')
+        row = self.queue()
+        self.make_due()
+        with mock.patch('app.mail_outbox.transmit', side_effect=SystemExit):  # process killed mid-send
+            with self.assertRaises(SystemExit):
+                mail_outbox.attempt(row.pk)
+        self.assertEqual(mail_outbox.attempt(row.pk), 'skipped')  # still leased
+        with mock.patch('app.mail_outbox.timezone.now', return_value=timezone.now() + mail_outbox.LEASE + timedelta(seconds=5)):
+            self.assertEqual(mail_outbox.attempt(row.pk), 'sent')
+
+    def test_mail_stops_if_every_attempt_dies(self):
+        from . import mail_outbox
+        row = self.queue()
+        EmailOutbox.objects.update(attempts=mail_outbox.MAX_ATTEMPTS, next_attempt_at=timezone.now())
+        self.assertEqual(mail_outbox.attempt(row.pk), 'failed')
+        self.assertEqual(mail.outbox, [])
+
+    def test_run_stops_at_the_first_failure_while_the_server_is_down(self):
+        from . import mail_outbox
+        for i in range(3):
+            EmailOutbox.objects.create(to=['player@example.com'], subject=str(i), text='t', html='h')
+        with self.fail(OSError('smtp down')) as send:
+            mail_outbox.process_due()
+        self.assertEqual(send.call_count, 1)
+
+    def test_rolled_back_action_sends_nothing(self):
+        from django.db import transaction
+        from . import mailer
+        with override_settings(EMAIL_ASYNC=True), mock.patch('app.mail_outbox.threading.Thread') as thread:
+            with self.captureOnCommitCallbacks(execute=True):
+                try:
+                    with transaction.atomic():
+                        mailer.send('player@example.com', 'Hello', 'Hello', ['Line'])
+                        self.assertEqual(EmailOutbox.objects.count(), 1)
+                        raise RuntimeError
+                except RuntimeError:
+                    pass
+        thread.assert_not_called()
+        self.assertFalse(EmailOutbox.objects.exists())
+
+    def test_mail_still_goes_out_if_it_cannot_be_saved(self):
+        from django.db import DatabaseError
+        from . import mailer
+        with mock.patch.object(EmailOutbox.objects, 'create', side_effect=DatabaseError('no such table')):
+            mailer.send('player@example.com', 'Hello', 'Hello', ['Line'])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(CustomUser.objects.filter(pk=self.user.pk).exists())  # transaction still usable
+
+    def test_retried_mail_carries_its_attachment_or_goes_without(self):
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
+        from . import mail_outbox
+        with tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+            path = default_storage.save('payment_proofs/p.pdf', ContentFile(b'%PDF-1.4'))
+            self.queue(attachments=[('payment-proof-1.pdf', path)])
+            self.make_due()
+            mail_outbox.process_due()
+            self.assertEqual([tuple(a) for a in mail.outbox[0].attachments],
+                             [('payment-proof-1.pdf', b'%PDF-1.4', 'application/pdf')])
+            self.queue(attachments=[('payment-proof-1.pdf', path)])
+            default_storage.delete(path)
+            self.make_due()
+            self.assertEqual(mail_outbox.process_due(), 1)
+            self.assertEqual(mail.outbox[1].attachments, [])
+
+    def test_scheduler_command_sends_waiting_mail(self):
+        from io import StringIO
+        from django.core.management import call_command
+        self.queue()
+        self.make_due()
+        call_command('announce_results', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_heartbeat_starts_a_run_at_most_once_a_minute(self):
+        from . import mail_outbox
+        with override_settings(EMAIL_ASYNC=True), mock.patch('app.mail_outbox._last_check', None), \
+                mock.patch('app.mail_outbox.threading.Thread') as thread:
+            api = self.as_user(self.user)
+            api.post('/api/presence/ping/', {'event': 'heartbeat'}, format='json')
+            self.assertEqual(sum(c.kwargs.get('name') == 'mail-retry' for c in thread.call_args_list), 1)
+            self.assertFalse(mail_outbox.maybe_retry())
+
+    def test_old_failures_and_mail_of_deleted_accounts_are_removed(self):
+        from . import mail_outbox
+        from .account_api import anonymise_account
+        row = self.queue()
+        EmailOutbox.objects.update(status='failed', created_at=timezone.now() - timedelta(days=8))
+        mail_outbox.process_due()
+        self.assertFalse(EmailOutbox.objects.filter(pk=row.pk).exists())
+        self.queue()
+        EmailOutbox.objects.create(to=['someone@example.com'], subject='s', text='t', html='h')
+        anonymise_account(self.user)
+        self.assertEqual([r.to for r in EmailOutbox.objects.all()], [['someone@example.com']])
 
 
 class AuditLogClearTests(BaseTestCase):
@@ -3264,6 +3440,70 @@ class PrizeSplitTests(TestCase):
             self.assertEqual(sum(amounts), Decimal('1500.00'), n)
             self.assertEqual(amounts, sorted(amounts, reverse=True), n)   # earlier rank never gets less
 
+    def test_eleventh_winner_gets_the_same_as_ranks_eight_to_ten(self):
+        from .prize_split import split_prize
+        a = split_prize(Decimal('1500'), 11)                       # 25:20:...:2:2:2:2 (98 in total)
+        self.assertEqual(a[7:], [Decimal('30.61')] * 4)
+        self.assertEqual(sum(a), Decimal('1500.00'))
+        self.assertEqual(split_prize(Decimal('1500'), 12)[7:], [Decimal('30.00')] * 5)
+
+    def test_later_rank_never_gets_more(self):
+        from .prize_split import split_prize
+        for pool in ('0.01', '0.07', '1', '7', '100.37', '999.99', '1500', '1234567.89'):
+            for n in range(1, 130):
+                amounts = split_prize(Decimal(pool), n)
+                self.assertEqual(amounts, sorted(amounts, reverse=True), (pool, n))
+                self.assertEqual(sum(amounts), Decimal(pool), (pool, n))
+                self.assertEqual(len(amounts), n)
+                if Decimal(pool) * 100 >= n:
+                    self.assertGreater(amounts[-1], 0, (pool, n))  # nobody wins 0
+
+    def test_more_than_fifty_winners_share_equally(self):
+        from .prize_split import split_prize
+        for n, rest in ((20, '6.00'), (21, '5.45'), (50, '1.50')):  # still tiered
+            a = split_prize(Decimal('1500'), n)
+            self.assertEqual((a[1], a[9], a[-1]), (Decimal('300.00'), Decimal('30.00'), Decimal(rest)), n)
+        self.assertEqual(split_prize(Decimal('1500'), 60), [Decimal('25.00')] * 60)
+        a = split_prize(Decimal('1500'), 51)                       # 29.411...: 9 paise left over
+        self.assertEqual(a, [Decimal('29.42')] * 9 + [Decimal('29.41')] * 42)
+        for pool in ('1500', '999.99', '7'):
+            for n in (51, 52, 100, 333, 700):
+                amounts = split_prize(Decimal(pool), n)
+                self.assertEqual(sum(amounts), Decimal(pool), (pool, n))
+                self.assertLessEqual(amounts[0] - amounts[-1], Decimal('0.01'), (pool, n))
+
+    def test_tiny_pools_pay_everyone_at_least_one_paisa(self):
+        from .prize_split import split_prize
+        a = split_prize(Decimal('0.60'), 20)                       # 4% would be 0.0024 each
+        self.assertEqual(set(a[10:]), {Decimal('0.01')})
+        self.assertEqual(sum(a), Decimal('0.60'))
+        # more winners than paise: the earliest picks get 1 paisa each
+        self.assertEqual(split_prize(Decimal('0.02'), 3), [Decimal('0.01'), Decimal('0.01'), Decimal('0.00')])
+
+    def test_a_share_of_zero_is_not_a_win(self):
+        from .draw_service import _notify_result
+        from .models import Notification, PickedNumber, Result, Wallet, Winner
+        day = timezone.localdate()
+        users = [CustomUser.objects.create_user(username=f'zero{i}', email=f'zero{i}@example.com', password=STRONG_PASSWORD) for i in range(3)]
+        for i, u in enumerate(users):
+            p = PickedNumber.objects.create(user=u, picked_number=42, watch_date=day)
+            PickedNumber.objects.filter(pk=p.pk).update(submitted_at=timezone.now() + timedelta(minutes=i))
+        for pool, paid in (('0.02', 2), ('0.00', 0)):
+            PickedNumber.objects.update(is_winner=False)
+            Notification.objects.all().delete()
+            mail.outbox.clear()
+            result, _ = Result.objects.update_or_create(date=day, defaults={'winning_number': 42, 'prize_pool': Decimal(pool)})
+            with override_settings(**TEST_SETTINGS), self.captureOnCommitCallbacks(execute=True):  # notices go out on commit
+                result.calculate_winners()
+                _notify_result(result, day)
+            self.assertEqual(result.total_winners, paid)
+            self.assertEqual(list(Winner.objects.filter(result=result).order_by('rank').values_list('user__username', flat=True)),
+                             ['zero0', 'zero1'][:paid])
+            self.assertEqual(PickedNumber.objects.filter(is_winner=True).count(), paid)
+            self.assertEqual(Notification.objects.filter(kind='win').count(), paid)
+            self.assertEqual(len([m for m in mail.outbox if 'You won' in m.subject]), paid)
+            self.assertFalse(Wallet.objects.filter(user=users[2], total_earned__gt=0).exists())
+
     def test_rounding_never_loses_or_creates_money(self):
         from .prize_split import split_prize
         for pool in ('1000.01', '999.99', '7', '1500'):
@@ -3288,4 +3528,4 @@ class PrizeSplitTests(TestCase):
         self.assertEqual(Wallet.objects.get(user=users[2]).available_balance, Decimal('625.00'))
         result.refresh_from_db()
         self.assertEqual(result.total_distributed, Decimal('1500.00'))
-        self.assertEqual(self.client.get('/api/app-config/').json()['rules']['prize_tiers'], {'top': [25, 20, 15, 10, 8, 7, 5, 2, 2, 2], 'rest_percent': 4})
+        self.assertEqual(self.client.get('/api/app-config/').json()['rules']['prize_tiers'], {'top': [25, 20, 15, 10, 8, 7, 5, 2, 2, 2], 'rest_percent': 4, 'equal_above': 50})

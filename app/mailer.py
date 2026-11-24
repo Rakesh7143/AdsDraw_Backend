@@ -4,6 +4,7 @@ through this one, not through django.core.mail directly.
 
 * send(): never raises and never slows a request: with EMAIL_ASYNC (default on) the mail goes out in a
   background thread after the database transaction commits, so a rolled-back action sends nothing.
+  Failed mails are retried for about a day and a half (app/mail_outbox.py).
 * send_now(): sends during the request and raises on failure. Only for mails where the caller must
   report the real outcome to the person waiting (support message, admin reset link).
 * `optional=True` mails (wins, bonuses, welcome, "you can withdraw") respect the user's
@@ -32,15 +33,15 @@ Sent right away, so a failure can be shown
 """
 import logging
 import os
-import threading
 from datetime import datetime
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.mail import EmailMultiAlternatives, send_mail
-from django.db import transaction
+from django.core.mail import send_mail
 from django.template.loader import render_to_string
 from django.utils import timezone
+
+from . import mail_outbox
 
 logger = logging.getLogger(__name__)
 
@@ -103,25 +104,10 @@ def _compose(subject, heading, lines, *, name='there', icon='', highlight=None, 
     return f'{subject} · Roz Pick', '\n'.join(text_parts), html
 
 
-def _transmit(to, subject, text, html, attachments=()):
-    """Hand one email to the mail server. `attachments` is [(file name, bytes)]. Raises on failure."""
-    message = EmailMultiAlternatives(subject, text, settings.DEFAULT_FROM_EMAIL, to)
-    message.attach_alternative(html, 'text/html')
-    for filename, content in attachments:
-        message.attach(filename, content)  # content type is guessed from the file name
-    message.send(fail_silently=False)
-
-
-def _deliver(to, subject, text, html, attachments=()):
-    try:
-        _transmit(to, subject, text, html, attachments)
-    except Exception:
-        logger.exception('Email "%s" to %s failed', subject, to)
-
-
 def send(to, subject, heading, lines, *, optional=False, user=None, attachments=(), **content):
     """Queue one email. `to` is an address or a list; `content` goes to _compose().
-    Returns True if it was queued (delivery problems are only logged)."""
+    `attachments` is [(file name, path in media storage)].
+    Returns True if it was queued (delivery problems are retried and logged)."""
     try:
         if user is not None:
             if optional and not getattr(user, 'email_updates', True):
@@ -131,12 +117,7 @@ def send(to, subject, heading, lines, *, optional=False, user=None, attachments=
         recipients = _recipients(to)
         if not recipients:
             return False
-        message = (recipients, *_compose(subject, heading, lines, optional=optional, **content), tuple(attachments))
-
-        if getattr(settings, 'EMAIL_ASYNC', True):
-            transaction.on_commit(lambda: threading.Thread(target=_deliver, args=message, daemon=True).start())
-        else:
-            _deliver(*message)
+        mail_outbox.enqueue(recipients, *_compose(subject, heading, lines, optional=optional, **content), attachments)
         return True
     except Exception:
         logger.exception('Could not prepare email "%s"', subject)
@@ -148,7 +129,7 @@ def send_now(to, subject, heading, lines, **content):
     recipients = _recipients(to)
     if not recipients:
         raise ValueError(f'No valid recipient for email "{subject}"')
-    _transmit(recipients, *_compose(subject, heading, lines, **content))
+    mail_outbox.transmit(recipients, *_compose(subject, heading, lines, **content))
 
 
 def send_code(email, purpose, code, minutes=10):
@@ -291,16 +272,17 @@ def withdrawal_approved(w):
 
 
 def _proof_attachment(w, proof):
-    """[(file name, bytes)] for the payment proof, or [] if it can't be read (the mail still goes out)."""
+    """[(file name, path in media storage)] for the payment proof, or [] if it is missing (the mail still goes out)."""
     if not proof or not proof.proof_file:
         return []
+    path = proof.proof_file.name
     try:
-        with proof.proof_file.storage.open(proof.proof_file.name, 'rb') as f:
-            ext = os.path.splitext(proof.proof_file.name)[1]
-            return [(f'payment-proof-{w.id}{ext}', f.read())]
+        if proof.proof_file.storage.exists(path):
+            return [(f'payment-proof-{w.id}{os.path.splitext(path)[1]}', path)]
+        logger.error('The payment proof of withdrawal %s is missing: %s', w.id, path)
     except Exception:
-        logger.exception('Could not attach the payment proof of withdrawal %s', w.id)
-        return []
+        logger.exception('Could not read the payment proof of withdrawal %s', w.id)
+    return []
 
 
 def withdrawal_paid(w, proof=None):
@@ -309,7 +291,7 @@ def withdrawal_paid(w, proof=None):
     paid_at = timezone.localtime(w.paid_at).strftime('%d %b %Y, %I:%M %p') if w.paid_at else _now()
     return send(u.email, f'Withdrawal paid – {_inr(w.amount)}', 'Your money has been sent 💸', [
         'Your withdrawal has been paid to your UPI ID. Please check your UPI app or bank account.',
-        'The payment proof is attached to this email.' if attachments
+        'The payment proof is attached to this email. You can also see it in the app under Payout history.' if attachments
         else 'You can see the payment proof in the app under Payout history.',
     ], name=_name(u), highlight=_inr(w.amount), highlight_label='Amount paid', tone='success',
         rows=[('Request ID', f'#{w.id}'), ('UPI ID', w.payment_details or '—'), ('Paid', paid_at)],
