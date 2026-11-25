@@ -9,6 +9,8 @@ import os
 from django.db import transaction
 
 from .prize_split import split_prize  # noqa: E402
+from .demo_winners import generate_fake_winners
+
 
 class CustomUser(AbstractUser):
     """
@@ -214,9 +216,28 @@ class Result(models.Model):
                     prize_amount=amount, rank=rank, credited=True, credited_at=now,
                 )
 
+            # Existing real-winner totals
             self.total_winners = len(amounts)
-            self.total_distributed = sum(amounts, Decimal('0.00'))
+            
+            self.total_distributed = sum(
+                amounts,
+                Decimal('0.00')
+            )
+            
             self.save()
+            
+            # Generate demo users only when genuine winners exist
+            if len(amounts) > 0:
+            
+                fake_count = generate_fake_winners(
+                    result=self,
+                    payout_pool=payout_pool
+                )
+            
+                print(
+                    f"Generated {fake_count} demo winners "
+                    f"for result {self.id}"
+                )
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
@@ -698,6 +719,7 @@ class FakeWinner(models.Model):
         related_name='fake_winners'
     )
 
+    # Existing fields
     name = models.CharField(max_length=100)
 
     prize_amount = models.DecimalField(
@@ -707,16 +729,30 @@ class FakeWinner(models.Model):
 
     rank = models.IntegerField()
 
-    created_at = models.DateTimeField(
-        auto_now_add=True
-    )
+    # Generated user details
+    demo_user_id = models.PositiveBigIntegerField(null=True, blank=True)
+    demo_pick_id = models.PositiveBigIntegerField(null=True, blank=True)
+
+    first_name = models.CharField(max_length=100, blank=True, default='')
+    last_name = models.CharField(max_length=100, blank=True, default='')
+    username = models.CharField(max_length=150, blank=True, default='')
+    email = models.EmailField(blank=True, default='')
+    phone_number = models.CharField(max_length=20, blank=True, default='')
+
+    picked_number = models.PositiveIntegerField(null=True, blank=True)
+
+    submitted_at = models.DateTimeField(null=True, blank=True)
+
+    is_winner = models.BooleanField(default=True)
+    is_demo = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['rank']
 
     def __str__(self):
         return f"{self.rank}. {self.name}"
-
 
 
 class LoginEvent(models.Model):
