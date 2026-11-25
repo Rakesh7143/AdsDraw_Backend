@@ -569,6 +569,7 @@ def admin_admins(request):
 def admin_change_own_password(request):
     """POST {current_password, new_password, logout_others?} — an admin changes *their own* password only."""
     from rest_framework_simplejwt.tokens import RefreshToken
+    from .auth_tokens import access_for
     user = request.user
     current = request.data.get('current_password') or ''
     new = request.data.get('new_password') or ''
@@ -588,7 +589,7 @@ def admin_change_own_password(request):
     mailer.password_changed(user, request, signed_out=signed_out)
     audit(request, 'admin.password_change', user, f'{user.username} changed their own password', signed_out_others=signed_out)
     refresh = RefreshToken.for_user(user)
-    return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
+    return Response({'success': True, 'message': 'Password changed.', 'access': str(access_for(refresh)), 'refresh': str(refresh)})
 
 
 @api_view(['POST'])

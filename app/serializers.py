@@ -16,6 +16,8 @@ from PIL import Image, ImageOps
 
 PROFILE_PIC_MAX_BYTES = 5 * 1024 * 1024   # upload limit
 PROFILE_PIC_SIZE = 512                     # stored as max 512x512 JPEG
+IMAGE_MAX_PIXELS = 50_000_000              # a tiny file can unpack to a huge picture; refuse before decoding it
+USERNAME_PATTERN = re.compile(r'[\w.@+-]+')
 PROFILE_PIC_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}
 
 User = get_user_model()
@@ -52,6 +54,20 @@ class RegisterSerializer(serializers.ModelSerializer):
             'last_name': {'required': False},
             'profile_pic': {'required': False},
         }
+
+    def validate_username(self, value):
+        value = (value or '').strip()
+        if len(value) < 3:
+            raise serializers.ValidationError("Username must be at least 3 characters.")
+        if not USERNAME_PATTERN.fullmatch(value):
+            raise serializers.ValidationError("Use only letters, numbers and . _ @ + -")
+        return value
+
+    def validate_first_name(self, value):
+        return ' '.join((value or '').split())
+
+    def validate_last_name(self, value):
+        return ' '.join((value or '').split())
 
     def validate(self, data):
 
@@ -196,10 +212,10 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return value
 
     def validate_first_name(self, value):
-        return (value or '').strip()
+        return ' '.join((value or '').split())
 
     def validate_last_name(self, value):
-        return (value or '').strip()
+        return ' '.join((value or '').split())
 
     def validate_username(self, value):
         value = (value or '').strip()
@@ -207,7 +223,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Username is required.")
         if len(value) < 3:
             raise serializers.ValidationError("Username must be at least 3 characters.")
-        if not re.fullmatch(r'[\w.@+-]+', value):
+        if not USERNAME_PATTERN.fullmatch(value):
             raise serializers.ValidationError("Use only letters, numbers and . _ @ + -")
         if User.objects.filter(username__iexact=value).exclude(pk=self.instance.pk if self.instance else None).exists():
             raise serializers.ValidationError("Username already exists.")
@@ -224,9 +240,13 @@ class UserProfileSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Profile picture must be 5MB or smaller.")
         try:
             img = Image.open(image)
-            img = ImageOps.exif_transpose(img).convert('RGB')
+            too_large = img.width * img.height > IMAGE_MAX_PIXELS
+            if not too_large:
+                img = ImageOps.exif_transpose(img).convert('RGB')
         except Exception:
             raise serializers.ValidationError("Uploaded file is not a valid image.")
+        if too_large:
+            raise serializers.ValidationError("That image is too large. Choose a smaller one.")
         img.thumbnail((PROFILE_PIC_SIZE, PROFILE_PIC_SIZE), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, format='JPEG', quality=88, optimize=True)
@@ -237,7 +257,12 @@ class UserProfileSerializer(serializers.ModelSerializer):
         remove = str(self.initial_data.get('remove_profile_pic', '')).lower() in ('1', 'true', 'yes')
         if remove and 'profile_pic' not in validated_data:
             validated_data['profile_pic'] = None
-        instance = super().update(instance, validated_data)
+        # Save only what changed: a full save would write back everything this request read earlier
+        # (password, is_active, ...), undoing e.g. a block made while the photo was uploading.
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        if validated_data:
+            instance.save(update_fields=list(validated_data))
         new_pic = instance.profile_pic.name if instance.profile_pic else None
         if old_pic and old_pic != new_pic:
             instance.profile_pic.storage.delete(old_pic)
@@ -429,8 +454,9 @@ class WithdrawalRequestSerializer(serializers.ModelSerializer):
         return float(wallet.available_balance) if wallet else 0.0
     
     def get_upi_id(self, obj):
+        # the UPI ID the user asked to be paid on, not whatever the profile says now
         wallet = getattr(obj.user, 'wallet', None)
-        return wallet.upi_id if wallet else None
+        return obj.payment_details or (wallet.upi_id if wallet else None)
 
     def get_upi_scanner_url(self, obj):
         wallet = getattr(obj.user, 'wallet', None)
@@ -469,8 +495,9 @@ class WithdrawalRequestDetailSerializer(serializers.ModelSerializer):
         ]
     
     def get_upi_id(self, obj):
+        # the UPI ID the user asked to be paid on, not whatever the profile says now
         wallet = getattr(obj.user, 'wallet', None)
-        return wallet.upi_id if wallet else None
+        return obj.payment_details or (wallet.upi_id if wallet else None)
     
     def get_upi_scanner(self, obj):
         wallet = getattr(obj.user, 'wallet', None)

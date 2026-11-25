@@ -56,14 +56,25 @@ class CustomUserAdmin(UserAdmin):
 
 
 
-admin.site.register(Wallet)
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """
+    Balances, prizes, results and referral money can be looked at here but not edited: changes go through
+    the app's admin console, which locks the rows, checks the rules and writes the audit log.
+    """
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 admin.site.register(UserStats)
-admin.site.register(AdWatch)
-admin.site.register(PickedNumber)
-admin.site.register(Result)
-admin.site.register(Referral)
-admin.site.register(ReferralReward)
-admin.site.register(Winner)
+for money_model in (Wallet, AdWatch, PickedNumber, Result, Referral, ReferralReward, Winner):
+    admin.site.register(money_model, ReadOnlyAdmin)
 
 
 @admin.register(EmailOutbox)

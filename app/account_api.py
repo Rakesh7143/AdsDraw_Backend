@@ -26,6 +26,7 @@ from .models import (
     AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, UserLocation, Wallet, Winner, WithdrawalRequest,
 )
 from . import mail_outbox, mailer
+from .auth_tokens import access_for
 from .prize_split import tiers_payload
 from .security import client_ip, conf, settings_payload
 
@@ -124,7 +125,7 @@ def change_password(request):
         _logout_everywhere(user)
     mailer.password_changed(user, request, signed_out=signed_out)
     refresh = RefreshToken.for_user(user)
-    return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
+    return Response({'success': True, 'message': 'Password changed.', 'access': str(access_for(refresh)), 'refresh': str(refresh)})
 
 
 # ── location (phone) ─────────────────────────────────────
@@ -161,7 +162,7 @@ def logout_all(request):
     mailer.signed_out_everywhere(request.user, request)
     refresh = RefreshToken.for_user(request.user)
     return Response({'success': True, 'message': 'Signed out of all other devices.',
-                     'access': str(refresh.access_token), 'refresh': str(refresh)})
+                     'access': str(access_for(refresh)), 'refresh': str(refresh)})
 
 
 # ── my data ──────────────────────────────────────────────
@@ -239,6 +240,9 @@ def anonymise_account(user):
         user.is_superuser = False
         user.set_unusable_password()
         user.save()
+        wallet = Wallet.objects.filter(user=user).first()
+        if wallet and wallet.upi_scanner:
+            wallet.upi_scanner.delete(save=False)  # the QR image itself, not only the reference to it
         Wallet.objects.filter(user=user).update(upi_id=None, upi_scanner=None)
         invalidate_user(uid)  # .update() skips signals - drop the cached profile (it holds the UPI ID) ourselves
         LoginEvent.objects.filter(user=user).delete()

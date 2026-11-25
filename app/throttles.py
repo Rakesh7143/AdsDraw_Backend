@@ -1,7 +1,7 @@
 """
 Rate limiting.
 
-* Scoped throttles (login, register, otp, ...) are attached to individual views.
+* Fixed-scope throttles (login, register, otp, ...) are attached to individual views.
 * EndpointRateThrottle applies per-action limits to every other sensitive endpoint
   from ONE table (ENDPOINT_RULES), keyed by URL name + HTTP method, so limits are
   easy to audit and change.
@@ -10,26 +10,38 @@ Clients are identified by user id when logged in, otherwise by IP (DRF honours
 REST_FRAMEWORK['NUM_PROXIES'] so the real client IP is used behind nginx).
 """
 from django.core.cache import cache
-from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 
 
-class LoginRateThrottle(ScopedRateThrottle):
+class FixedScopeThrottle(SimpleRateThrottle):
+    """
+    One limit per client for the scope named on the class. (Not DRF's ScopedRateThrottle: that one
+    takes its scope from `view.throttle_scope`, and does nothing on function views that lack it.)
+    """
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, 'user', None)
+        ident = user.pk if user and user.is_authenticated else self.get_ident(request)
+        return self.cache_format % {'scope': self.scope, 'ident': ident}
+
+
+class LoginRateThrottle(FixedScopeThrottle):
     scope = 'login'
 
 
-class RegisterRateThrottle(ScopedRateThrottle):
+class RegisterRateThrottle(FixedScopeThrottle):
     scope = 'register'
 
 
-class OTPRateThrottle(ScopedRateThrottle):
+class OTPRateThrottle(FixedScopeThrottle):
     scope = 'otp'
 
 
-class PasswordResetRateThrottle(ScopedRateThrottle):
+class PasswordResetRateThrottle(FixedScopeThrottle):
     scope = 'password_reset'
 
 
-class SupportRateThrottle(ScopedRateThrottle):
+class SupportRateThrottle(FixedScopeThrottle):
     scope = 'support'
 
 

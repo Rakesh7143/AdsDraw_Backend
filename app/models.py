@@ -9,7 +9,6 @@ import os
 from django.db import transaction
 
 from .prize_split import split_prize  # noqa: E402
-from .demo_winners import generate_fake_winners
 
 
 class CustomUser(AbstractUser):
@@ -164,80 +163,260 @@ class Result(models.Model):
     def __str__(self):
         return f"Result for {self.date}"
     
-    def calculate_winners(self):
-        """
-        Pay WINNER_SHARE_PERCENT of the prize pool to the real players who picked the winning
-        number, ranked by who picked it first, using the tiered split in app/prize_split.py
-        (top 10: 25/20/15/10/8/7/5/2/2/2 %, everyone else shares the rest equally; with 11 or
-        fewer winners the same ratio covers the whole pool; with more than 50 everyone gets the
-        same). Credits their wallets. Anyone the pool is too small to pay (a share of 0) is not
-        recorded as a winner.
-        Called inside publish_result's transaction.
-        """
-        if not self.winning_number:
-            return
-        from .security import conf
+    # def calculate_winners(self):
+    #     """
+    #     Pay WINNER_SHARE_PERCENT of the prize pool to the real players who picked the winning
+    #     number, ranked by who picked it first, using the tiered split in app/prize_split.py
+    #     (top 10: 25/20/15/10/8/7/5/2/2/2 %, everyone else shares the rest equally; with 11 or
+    #     fewer winners the same ratio covers the whole pool; with more than 50 everyone gets the
+    #     same). Credits their wallets. Anyone the pool is too small to pay (a share of 0) is not
+    #     recorded as a winner.
+    #     Called inside publish_result's transaction.
+    #     """
+    #     if not self.winning_number:
+    #         return
+    #     from .security import conf
 
+    #     with transaction.atomic():
+    #         # recalculation safety: remove previous rows for this result
+    #         Winner.objects.filter(result=self).delete()
+    #         FakeWinner.objects.filter(result=self).delete()
+
+    #         picks = list(
+    #             PickedNumber.objects.filter(picked_number=self.winning_number, watch_date=self.date)
+    #             .select_related('user').order_by('submitted_at', 'pk')
+    #         )
+    #         # One share per PERSON, not per pick: a user with several picks of the winning
+    #         # number (not possible through the app any more, but old data may have it) still
+    #         # gets one share, so other winners aren't short-changed.
+    #         by_user = {}
+    #         for pick in picks:
+    #             by_user.setdefault(pick.user_id, []).append(pick)
+    #         share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
+    #         payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
+    #         # by_user keeps insertion order = earliest pick first, so index 0 is rank 1
+    #         amounts = [a for a in split_prize(payout_pool, len(by_user)) if a > 0]
+    #         now = timezone.now()
+
+    #         for rank, (user_picks, amount) in enumerate(zip(by_user.values(), amounts), start=1):
+    #             first = user_picks[0]
+    #             for pick in user_picks:
+    #                 pick.is_winner = True
+    #                 pick.prize_amount = amount if pick is first else Decimal('0.00')
+    #                 pick.save(update_fields=['is_winner', 'prize_amount'])
+
+    #             wallet, _ = Wallet.objects.select_for_update().get_or_create(user=first.user)
+    #             wallet.available_balance += amount
+    #             wallet.total_earned += amount
+    #             wallet.save()
+
+    #             Winner.objects.create(
+    #                 user=first.user, result=self, winning_number=self.winning_number,
+    #                 prize_amount=amount, rank=rank, credited=True, credited_at=now,
+    #             )
+
+    #         # Existing real-winner totals
+    #         self.total_winners = len(amounts)
+            
+    #         self.total_distributed = sum(
+    #             amounts,
+    #             Decimal('0.00')
+    #         )
+            
+    #         self.save()
+            
+    #         # Generate demo users only when genuine winners exist
+    #         if len(amounts) > 0:
+    #             # imported here, not at the top: demo_winners imports FakeWinner from this file
+    #             from .demo_winners import generate_fake_winners
+            
+    #             fake_count = generate_fake_winners(
+    #                 result=self,
+    #                 payout_pool=payout_pool
+    #             )
+            
+    #             print(
+    #                 f"Generated {fake_count} demo winners "
+    #                 f"for result {self.id}"
+    #             )
+    def calculate_winners(self):
+
+        """
+        Combine demo winners first and genuine winners afterward.
+    
+        Calculate one prize distribution for all winners.
+        Only genuine winners receive wallet credits.
+        """
+    
+        if self.winning_number is None:
+            return
+    
+        from .security import conf
+        from .fake_winners import generate_fake_winners
+    
         with transaction.atomic():
-            # recalculation safety: remove previous rows for this result
+        
+            # Remove previous winner records
             Winner.objects.filter(result=self).delete()
             FakeWinner.objects.filter(result=self).delete()
-
+    
+            # --------------------------------
+            # 1. Fetch genuine winners
+            # --------------------------------
+    
             picks = list(
-                PickedNumber.objects.filter(picked_number=self.winning_number, watch_date=self.date)
-                .select_related('user').order_by('submitted_at', 'pk')
+                PickedNumber.objects.filter(
+                    picked_number=self.winning_number,
+                    watch_date=self.date
+                )
+                .select_related('user')
+                .order_by('submitted_at', 'pk')
             )
-            # One share per PERSON, not per pick: a user with several picks of the winning
-            # number (not possible through the app any more, but old data may have it) still
-            # gets one share, so other winners aren't short-changed.
+    
+            # One winner per user
             by_user = {}
+    
             for pick in picks:
                 by_user.setdefault(pick.user_id, []).append(pick)
-            share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
-            payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
-            # by_user keeps insertion order = earliest pick first, so index 0 is rank 1
-            amounts = [a for a in split_prize(payout_pool, len(by_user)) if a > 0]
-            now = timezone.now()
-
-            for rank, (user_picks, amount) in enumerate(zip(by_user.values(), amounts), start=1):
-                first = user_picks[0]
-                for pick in user_picks:
-                    pick.is_winner = True
-                    pick.prize_amount = amount if pick is first else Decimal('0.00')
-                    pick.save(update_fields=['is_winner', 'prize_amount'])
-
-                wallet, _ = Wallet.objects.select_for_update().get_or_create(user=first.user)
-                wallet.available_balance += amount
-                wallet.total_earned += amount
-                wallet.save()
-
-                Winner.objects.create(
-                    user=first.user, result=self, winning_number=self.winning_number,
-                    prize_amount=amount, rank=rank, credited=True, credited_at=now,
-                )
-
-            # Existing real-winner totals
-            self.total_winners = len(amounts)
+    
+            real_winners = list(by_user.values())
+    
+            # --------------------------------
+            # 2. Generate demo winners FIRST
+            # --------------------------------
+    
+            fake_winners = generate_fake_winners(self)
+    
+            # --------------------------------
+            # 3. Combine both winner lists
+            # --------------------------------
+    
+            combined_winners = []
+    
+            # Demo winners first
+            for fake_winner in fake_winners:
             
-            self.total_distributed = sum(
-                amounts,
-                Decimal('0.00')
+                combined_winners.append({
+                    'type': 'fake',
+                    'data': fake_winner
+                })
+    
+            # Genuine winners afterward
+            for user_picks in real_winners:
+            
+                combined_winners.append({
+                    'type': 'real',
+                    'data': user_picks
+                })
+    
+            # --------------------------------
+            # 4. Calculate ONE prize distribution
+            # --------------------------------
+    
+            share = Decimal(
+                conf('WINNER_SHARE_PERCENT')
+            ) / Decimal('100')
+    
+            payout_pool = (
+                Decimal(str(self.prize_pool)) * share
+            ).quantize(Decimal('0.01'))
+    
+            amounts = split_prize(
+                payout_pool,
+                len(combined_winners)
             )
-            
+    
+            now = timezone.now()
+    
+            real_distributed = Decimal('0.00')
+    
+            # --------------------------------
+            # 5. Assign prizes according to rank
+            # --------------------------------
+    
+            for rank, (winner, amount) in enumerate(
+                zip(combined_winners, amounts),
+                start=1
+            ):
+    
+                # ----------------------------
+                # DEMO WINNER
+                # ----------------------------
+    
+                if winner['type'] == 'fake':
+                
+                    fake_winner = winner['data']
+    
+                    fake_winner.rank = rank
+                    fake_winner.prize_amount = amount
+    
+                    fake_winner.save(
+                        update_fields=[
+                            'rank',
+                            'prize_amount'
+                        ]
+                    )
+    
+                # ----------------------------
+                # GENUINE WINNER
+                # ----------------------------
+    
+                else:
+                
+                    user_picks = winner['data']
+    
+                    first = user_picks[0]
+    
+                    # Update all matching picks
+                    for pick in user_picks:
+                    
+                        pick.is_winner = True
+    
+                        pick.prize_amount = (
+                            amount if pick is first
+                            else Decimal('0.00')
+                        )
+    
+                        pick.save(
+                            update_fields=[
+                                'is_winner',
+                                'prize_amount'
+                            ]
+                        )
+    
+                    # Credit genuine user's wallet
+                    wallet, _ = Wallet.objects.select_for_update().get_or_create(
+                        user=first.user
+                    )
+    
+                    wallet.available_balance += amount
+                    wallet.total_earned += amount
+    
+                    wallet.save()
+    
+                    # Create genuine winner record
+                    Winner.objects.create(
+                        user=first.user,
+                        result=self,
+                        winning_number=self.winning_number,
+                        prize_amount=amount,
+                        rank=rank,
+                        credited=True,
+                        credited_at=now,
+                    )
+    
+                    real_distributed += amount
+    
+            # --------------------------------
+            # 6. Update result totals
+            # --------------------------------
+    
+            self.total_winners = len(combined_winners)
+    
+            # Actual money credited to genuine users only
+            self.total_distributed = real_distributed
+    
             self.save()
-            
-            # Generate demo users only when genuine winners exist
-            if len(amounts) > 0:
-            
-                fake_count = generate_fake_winners(
-                    result=self,
-                    payout_pool=payout_pool
-                )
-            
-                print(
-                    f"Generated {fake_count} demo winners "
-                    f"for result {self.id}"
-                )
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)

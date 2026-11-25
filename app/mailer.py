@@ -15,6 +15,7 @@ Event -> function
   password changed / reset         password_changed
   "sign out all devices"           signed_out_everywhere
   login from a new device          new_device_login
+  UPI details changed              upi_changed
   withdrawal requested             withdrawal_requested (+ admins: withdrawal_requested_admin)
   withdrawal approved              withdrawal_approved
   withdrawal paid (proof attached) withdrawal_paid
@@ -205,6 +206,17 @@ def new_device_login(user, device, ip, method='password'):
         ('Device', device or 'Unknown'), ('IP address', ip or '—'),
         ('Method', 'Google' if method == 'google' else 'Password'), ('When', _now()),
     ], warning='Wasn’t you? Open the app › Settings › Sign out other devices, then change your password.', user=user)
+
+
+def upi_changed(user, upi_id, request=None):
+    from .security import _device, client_ip
+    rows = [('New UPI ID', upi_id), ('When', _now())]
+    if request is not None:
+        rows += [('Device', _device(request) or 'Unknown'), ('IP address', client_ip(request) or '—')]
+    return send(user.email, 'Your UPI details were changed', 'Your payout details were changed', [
+        'The UPI details on your Roz Pick account were just changed. Future withdrawals will be sent there.',
+    ], name=_name(user), icon='🔔', rows=rows,
+        warning='Wasn’t you? Change your password now, sign out other devices, and contact support.', user=user)
 
 
 def account_deleted(email, name, balance):

@@ -23,6 +23,7 @@ from rest_framework.response import Response
 from .admin_users import ADMIN
 from .models import DashboardEvent
 from .security import audit
+from .serializers import IMAGE_MAX_PIXELS
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +43,14 @@ def _clean_image(f):
     if f.size > IMAGE_MAX_BYTES:
         raise ValueError('Image must be 8 MB or smaller.')
     try:
-        img = ImageOps.exif_transpose(Image.open(f))
+        img = Image.open(f)
+        too_large = img.width * img.height > IMAGE_MAX_PIXELS
+        if not too_large:
+            img = ImageOps.exif_transpose(img)
     except Exception:
         raise ValueError('That file is not a valid image.')
+    if too_large:
+        raise ValueError('That image is too large. Choose a smaller one.')
     img.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE), Image.LANCZOS)
     buf = io.BytesIO()
     if img.mode in ('RGBA', 'LA', 'P') and ('transparency' in img.info or img.mode != 'P'):

@@ -13,22 +13,15 @@ from .prize_split import split_prize
 fake = Faker('en_IN')
 
 
-def generate_fake_winners(result, payout_pool):
+def generate_fake_winners(result):
 
     """
-    Generate 7-13 demo winners whenever genuine winners exist.
-
-    Demo users are stored separately.
-    No actual wallet credits are performed.
+    Generate 7-13 demo winners.
+    Prize amounts will be assigned later
+    after combining demo and genuine winners.
     """
 
     fake_count = random.randint(7, 13)
-
-    # Generate demo prize amounts.
-    demo_amounts = split_prize(
-        payout_pool,
-        fake_count
-    )
 
     base_time = timezone.make_aware(
         datetime.combine(
@@ -39,7 +32,7 @@ def generate_fake_winners(result, payout_pool):
 
     fake_winners = []
 
-    for rank, amount in enumerate(demo_amounts, start=1):
+    for rank in range(1, fake_count + 1):
 
         first_name = fake.first_name()
         last_name = fake.last_name()
@@ -55,7 +48,6 @@ def generate_fake_winners(result, payout_pool):
         fake_winners.append(
             FakeWinner(
                 result=result,
-
                 name=f"{first_name} {last_name}",
 
                 first_name=first_name,
@@ -68,10 +60,9 @@ def generate_fake_winners(result, payout_pool):
                 demo_pick_id=random.randint(10000000, 99999999),
 
                 picked_number=result.winning_number,
-
                 submitted_at=submitted_at,
 
-                prize_amount=amount,
+                prize_amount=Decimal('0.00'),
                 rank=rank,
 
                 is_winner=True,
@@ -81,4 +72,6 @@ def generate_fake_winners(result, payout_pool):
 
     FakeWinner.objects.bulk_create(fake_winners)
 
-    return fake_count
+    return list(
+        FakeWinner.objects.filter(result=result).order_by('rank')
+    )

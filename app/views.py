@@ -1,9 +1,12 @@
+import hashlib
 import json
 import logging
 import os
 import random
 import re
 import secrets
+import threading
+import uuid
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -29,7 +32,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 
-from . import mailer
+from . import mail_outbox, mailer
+from .auth_tokens import access_for
 from .cache_keys import CacheKeys
 from .draw_service import DrawError, maybe_auto_announce, pick_close_time, publish_result
 from .models import *
@@ -96,9 +100,10 @@ def parse_amount(value):
     """Parse a positive money amount with at most 2 decimal places, else None."""
     try:
         amount = Decimal(str(value).strip())
+        # quantize() raises for absurdly large numbers such as 1e40
+        if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal('0.01')):
+            return None
     except (InvalidOperation, TypeError, ValueError):
-        return None
-    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal('0.01')):
         return None
     return amount
 
@@ -142,6 +147,19 @@ def device_registration_error(fingerprint):
     return None
 
 
+def lock_device(fingerprint):
+    """
+    Lock the device's row and check its limits again. Call inside the transaction that creates the
+    account (and record_device_registration in the same one), so parallel sign-ups from one device
+    can't all pass the check before any of them is counted. Returns an error message or None.
+    """
+    fingerprint = (fingerprint or '').strip()
+    if fingerprint and len(fingerprint) <= 500:
+        DeviceFingerprint.objects.get_or_create(fingerprint=fingerprint, defaults={'registration_count': 0})
+        DeviceFingerprint.objects.select_for_update().get(fingerprint=fingerprint)
+    return device_registration_error(fingerprint)
+
+
 def record_device_registration(fingerprint, user):
     fingerprint = (fingerprint or '').strip()
     if not fingerprint or len(fingerprint) > 500:
@@ -171,7 +189,7 @@ def token_response(user, message, status_code):
             'first_name': user.first_name,
             'referral_id': user.referral_id,
         },
-        'access': str(refresh.access_token),
+        'access': str(access_for(refresh)),
         'refresh': str(refresh),
     }, status=status_code)
 
@@ -182,18 +200,42 @@ def blacklist_user_tokens(user):
         BlacklistedToken.objects.get_or_create(token=token)
 
 
-def consume_otp(model, email, code):
+# Per email address, whatever IP the requests come from
+OTP_SENDS_PER_HOUR = 5
+OTP_WRONG_PER_DAY = 20
+
+
+def otp_limit_reached(model, email):
+    """True when this address has had too many codes sent, or too many wrong guesses (old codes are kept for this)."""
+    now = timezone.now()
+    codes = model.objects.filter(email__iexact=email)
+    if codes.filter(created_at__gte=now - timedelta(hours=1)).count() >= OTP_SENDS_PER_HOUR:
+        return True
+    wrong = codes.filter(created_at__gte=now - timedelta(hours=24)).aggregate(n=Sum('attempts'))['n'] or 0
+    return wrong >= OTP_WRONG_PER_DAY
+
+
+def _registration_key(registration_id):
+    return hashlib.sha256(str(registration_id or '').encode()).hexdigest()
+
+
+def consume_otp(model, email, code, registration_id=None):
     """
     Validate an OTP for `email`. Wrong codes count as attempts; after
     OTP_MAX_ATTEMPTS the code is dead. Returns (otp, error_message).
+    With `registration_id`, only the sign-up started with that id is considered.
     Must be called inside transaction.atomic().
     """
-    otp = (
+    codes = (
         model.objects.select_for_update()
         .filter(email__iexact=email, is_used=False)
         .order_by('-created_at')
-        .first()
     )
+    if registration_id is None:
+        otp = codes.first()
+    else:
+        wanted = _registration_key(registration_id)
+        otp = next((o for o in codes if secrets.compare_digest(json.loads(o.user_data).get('registration_key') or '', wanted)), None)
     if not otp:
         return None, 'Invalid OTP'
     if not otp.is_valid():
@@ -237,14 +279,18 @@ def register_view(request):
 
     referral_code = serializer.validated_data.get('referral_code')
     try:
-        user = serializer.save()
+        with transaction.atomic():
+            device_error = lock_device(fingerprint)
+            if device_error:
+                return Response({'status': 'error', 'message': device_error}, status=status.HTTP_403_FORBIDDEN)
+            user = serializer.save()
+            record_device_registration(fingerprint, user)
     except IntegrityError:
         return Response({'status': 'error', 'message': 'Username, email or mobile number already exists.'},
                         status=status.HTTP_400_BAD_REQUEST)
 
     if referral_code:
         process_referral_bonus(user, referral_code)
-    record_device_registration(fingerprint, user)
 
     return token_response(user, 'Account created successfully.', status.HTTP_201_CREATED)
 
@@ -268,6 +314,13 @@ def initiate_registration(request):
     if device_error:
         return Response({'error': device_error}, status=403)
 
+    if otp_limit_reached(RegistrationOTP, email):
+        return Response({'error': 'Too many codes were requested for this email. Please try again later.'}, status=429)
+
+    # Only whoever started this sign-up can finish it: the id goes to this app, not into the email. Someone
+    # else starting a sign-up with the same email gets their own entry and can't replace this one.
+    registration_id = secrets.token_urlsafe(32)
+
     pending_user = {
         'first_name': data.get('first_name') or '',
         'last_name': data.get('last_name') or '',
@@ -277,24 +330,24 @@ def initiate_registration(request):
         'referral_code': data.get('referral_code') or '',
         # Never store the raw password
         'password_hash': make_password(data['password']),
+        'registration_key': _registration_key(registration_id),
     }
 
     otp_code = generate_otp()
-    with transaction.atomic():
-        RegistrationOTP.objects.filter(email__iexact=email, is_used=False).delete()
-        RegistrationOTP.objects.create(
-            email=email,
-            code=otp_code,
-            user_data=json.dumps(pending_user)
-        )
+    reg_otp = RegistrationOTP.objects.create(
+        email=email,
+        code=otp_code,
+        user_data=json.dumps(pending_user)
+    )
 
     try:
         mailer.send_code(email, 'signup', otp_code)
     except Exception:
         logger.exception("Failed to send registration OTP")
+        RegistrationOTP.objects.filter(pk=reg_otp.pk).update(is_used=True)
         return Response({'error': 'Failed to send OTP. Please try again.'}, status=500)
 
-    return Response({'success': True, 'message': 'OTP sent to your email.'})
+    return Response({'success': True, 'message': 'OTP sent to your email.', 'registration_id': registration_id})
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -315,9 +368,12 @@ def verify_registration_otp(request):
     email = (request.data.get('email') or '').strip().lower()
     code = str(request.data.get('code') or '').strip()
     fingerprint = request.data.get('device_fingerprint')
+    registration_id = str(request.data.get('registration_id') or '')
 
     if not email or not code:
         return Response({'error': 'Email and OTP are required'}, status=400)
+    if not registration_id:
+        return Response({'error': 'Please update the app, or go back and request a new code.'}, status=400)
 
     device_error = device_registration_error(fingerprint)
     if device_error:
@@ -325,9 +381,13 @@ def verify_registration_otp(request):
 
     try:
         with transaction.atomic():
-            reg_otp, error = consume_otp(RegistrationOTP, email, code)
+            reg_otp, error = consume_otp(RegistrationOTP, email, code, registration_id)
             if error:
                 return Response({'error': error}, status=400)
+
+            device_error = lock_device(fingerprint)
+            if device_error:
+                return Response({'error': device_error}, status=403)
 
             pending = json.loads(reg_otp.user_data)
             password_hash = pending.get('password_hash')
@@ -344,6 +404,7 @@ def verify_registration_otp(request):
                 return Response({'errors': {'phone_number': ['Mobile number already exists.']}}, status=400)
 
             user = create_user_account(pending, password_hash=password_hash)
+            record_device_registration(fingerprint, user)
 
             reg_otp.is_used = True
             reg_otp.save(update_fields=['is_used'])
@@ -353,8 +414,6 @@ def verify_registration_otp(request):
     referral_code = pending.get('referral_code')
     if referral_code:
         process_referral_bonus(user, referral_code)
-
-    record_device_registration(fingerprint, user)
 
     return token_response(user, 'Account created successfully.', status.HTTP_201_CREATED)
 
@@ -434,7 +493,7 @@ def login_view(request):
                 'is_staff': user.is_staff, 
                 'is_admin': user.is_superuser, 
             },
-            'access': str(refresh.access_token),
+            'access': str(access_for(refresh)),
             'refresh': str(refresh),
         }, status=status.HTTP_200_OK)
     
@@ -468,7 +527,7 @@ def _auth_success_response(user, message, status_code, **extra):
             'is_staff': user.is_staff,
             'is_admin': user.is_superuser,
         },
-        'access': str(refresh.access_token),
+        'access': str(access_for(refresh)),
         'refresh': str(refresh),
         **extra,
     }, status=status_code)
@@ -514,6 +573,10 @@ def google_auth_view(request):
         if not user.is_active:
             return Response({'status': 'error', 'message': 'This account has been disabled.'},
                             status=status.HTTP_403_FORBIDDEN)
+        if user.is_superuser:
+            # Access to a mailbox must not be enough to open the admin console.
+            return Response({'status': 'error', 'message': 'Admin accounts sign in with their password.'},
+                            status=status.HTTP_403_FORBIDDEN)
         record_login(request, user, 'google')
         return _auth_success_response(user, 'Logged in successfully.', status.HTTP_200_OK,
                                       is_new_user=False)
@@ -525,18 +588,23 @@ def google_auth_view(request):
         return Response({'status': 'error', 'message': device_error}, status=status.HTTP_403_FORBIDDEN)
 
     try:
-        user = create_user_account(
-            {
-                'username': _unique_username_from_email(email),
-                'email': email,
-                'first_name': (info.get('given_name') or '')[:30],
-                'last_name': (info.get('family_name') or '')[:30],
-            },
-            raw_password=None,  # Google-only account; set_password(None) makes it unusable
-        )
+        with transaction.atomic():
+            device_error = lock_device(fingerprint)
+            if device_error:
+                return Response({'status': 'error', 'message': device_error}, status=status.HTTP_403_FORBIDDEN)
+            user = create_user_account(
+                {
+                    'username': _unique_username_from_email(email),
+                    'email': email,
+                    'first_name': (info.get('given_name') or '')[:30],
+                    'last_name': (info.get('family_name') or '')[:30],
+                },
+                raw_password=None,  # Google-only account; set_password(None) makes it unusable
+            )
+            record_device_registration(fingerprint, user)
     except IntegrityError:
         # Created concurrently by a parallel request: just log that user in
-        user = User.objects.filter(email__iexact=email).first()
+        user = User.objects.filter(email__iexact=email, is_active=True, is_superuser=False).first()
         if not user:
             return Response({'status': 'error', 'message': 'Could not create account. Please try again.'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -547,7 +615,6 @@ def google_auth_view(request):
     if referral_code:
         process_referral_bonus(user, referral_code)
 
-    record_device_registration(fingerprint, user)
     record_login(request, user, 'google')
 
     return _auth_success_response(user, 'Account created successfully.', status.HTTP_201_CREATED,
@@ -1070,7 +1137,7 @@ def refresh_token_view(request):
         refresh_token = RefreshToken(refresh)
         return Response({
             'status': 'success',
-            'access': str(refresh_token.access_token),
+            'access': str(access_for(refresh_token)),
         }, status=status.HTTP_200_OK)
     except Exception:
         return Response({
@@ -2498,15 +2565,40 @@ def upi_profile_api(request):
                             status=status.HTTP_400_BAD_REQUEST)
         try:
             from PIL import Image
-            Image.open(scanner).verify()
+            img = Image.open(scanner)
+            too_large = img.width * img.height > IMAGE_MAX_PIXELS
+            img.verify()
             scanner.seek(0)
         except Exception:
             return Response({'error': 'Uploaded file is not a valid image.'},
                             status=status.HTTP_400_BAD_REQUEST)
-        wallet.upi_scanner = scanner
+        if too_large:
+            return Response({'error': 'That image is too large. Choose a smaller one.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        scanner.name = f'{uuid.uuid4().hex}{ext}'  # /media/ needs no login: the name must not be guessable
 
-    wallet.upi_id = upi_id
-    wallet.save()
+    # Re-read under a lock and save only the UPI fields, so a payout or prize credited while this request
+    # was running is never overwritten. (create_withdrawal_request takes the same lock.)
+    with transaction.atomic():
+        wallet = Wallet.objects.select_for_update().get(user=request.user)
+        changed = bool(scanner) or (wallet.upi_id or '') != upi_id
+        if changed and WithdrawalRequest.objects.filter(user=request.user, status__in=('pending', 'approved')).exists():
+            return Response({'error': 'You have a withdrawal in progress. You can change your UPI details once it is paid or rejected.'},
+                            status=status.HTTP_409_CONFLICT)
+        old_scanner = wallet.upi_scanner.name if wallet.upi_scanner else None
+        wallet.upi_id = upi_id
+        fields = ['upi_id', 'updated_at']
+        if scanner:
+            wallet.upi_scanner = scanner
+            fields.append('upi_scanner')
+        wallet.save(update_fields=fields)
+        if changed:
+            mailer.upi_changed(request.user, upi_id, request)
+    if scanner and old_scanner and old_scanner != wallet.upi_scanner.name:
+        try:
+            wallet.upi_scanner.storage.delete(old_scanner)
+        except Exception:
+            logger.warning('Could not delete old UPI QR %s', old_scanner)
     invalidate_profile_cache(request.user.pk)
 
     scanner_url = request.build_absolute_uri(wallet.upi_scanner.url) if wallet.upi_scanner else None
@@ -2528,6 +2620,20 @@ def withdrawal_risk(request, withdrawal_id):
         return Response({'error': 'Withdrawal request not found'}, status=404)
     return Response({'success': True, 'withdrawal_id': w.id, 'user': {'id': w.user_id, 'username': w.user.username},
                      'amount': float(w.amount), 'status': w.status, **payout_risk(w)})
+
+def _proof_content_ok(file, ext):
+    """The file really is what its name says (a PDF, or an image)."""
+    try:
+        if ext == '.pdf':
+            return file.read(5) == b'%PDF-'
+        from PIL import Image
+        Image.open(file).verify()
+        return True
+    except Exception:
+        return False
+    finally:
+        file.seek(0)
+
 
 # Email sending functions
 
@@ -2577,13 +2683,15 @@ def upload_payment_proof(request, withdrawal_id):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    allowed_extensions = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.doc', '.docx']
+    allowed_extensions = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.webp']
     ext = os.path.splitext(file.name)[1].lower()
     if ext not in allowed_extensions:
         return Response(
             {'error': f'File type "{ext}" not allowed. Allowed: {", ".join(allowed_extensions)}'},
             status=status.HTTP_400_BAD_REQUEST
         )
+    if not _proof_content_ok(file, ext):
+        return Response({'error': 'That file is not a valid image or PDF.'}, status=status.HTTP_400_BAD_REQUEST)
 
     try:
         with transaction.atomic():
@@ -2736,22 +2844,34 @@ def forgot_password(request):
 
     generic_response = Response({'success': True, 'message': 'If the email is registered, an OTP has been sent.'})
 
-    # Don't reveal whether the email exists
-    if not User.objects.filter(email__iexact=email, is_active=True).exists():
+    # Don't reveal whether the email exists: same answer, same speed (the mail goes out in the background).
+    # Admins can't reset by email code; on the server: python manage.py changepassword <username>
+    if not User.objects.filter(email__iexact=email, is_active=True, is_superuser=False).exists():
+        return generic_response
+    if otp_limit_reached(OTP, email):
+        logger.warning('Password reset code limit reached for %s', email)
         return generic_response
 
     otp_code = generate_otp()
     with transaction.atomic():
-        OTP.objects.filter(email__iexact=email, is_used=False).delete()
-        OTP.objects.create(email=email, code=otp_code)
+        # Older codes stop working but are kept: they count towards otp_limit_reached().
+        OTP.objects.filter(email__iexact=email, is_used=False).update(is_used=True)
+        otp = OTP.objects.create(email=email, code=otp_code)
 
+    if getattr(settings, 'EMAIL_ASYNC', True):
+        threading.Thread(target=mail_outbox._in_thread, args=(_send_reset_code, email, otp_code, otp.pk), daemon=True).start()
+    else:
+        _send_reset_code(email, otp_code, otp.pk)
+
+    return generic_response
+
+
+def _send_reset_code(email, otp_code, otp_pk):
     try:
         mailer.send_code(email, 'reset', otp_code)
     except Exception:
         logger.exception("Failed to send password reset OTP")
-        return Response({'error': 'Failed to send email. Please try again.'}, status=500)
-
-    return generic_response
+        OTP.objects.filter(pk=otp_pk).update(is_used=True)  # a code nobody received must not stay valid
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -2781,7 +2901,7 @@ def reset_password(request):
     if not email or not code or not new_password:
         return Response({'error': 'Email, OTP, and new password are required'}, status=400)
 
-    user = User.objects.filter(email__iexact=email, is_active=True).first()
+    user = User.objects.filter(email__iexact=email, is_active=True, is_superuser=False).first()
 
     with transaction.atomic():
         otp, error = consume_otp(OTP, email, code)
@@ -2962,7 +3082,10 @@ def winners_history_api(request):
 @permission_classes([IsAuthenticated])
 def daily_winners_details(request, result_id):
 
-    result = Result.objects.get(id=result_id)
+    # Announced results only: a pending one already holds the winning number while picking is open.
+    result = Result.objects.filter(id=result_id, status='announced').first()
+    if not result:
+        return Response({'error': 'Result not found'}, status=status.HTTP_404_NOT_FOUND)
 
     data = []
 

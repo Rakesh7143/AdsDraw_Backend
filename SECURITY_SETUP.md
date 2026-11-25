@@ -89,6 +89,8 @@ Google signs each confirmation, so it can't be faked.
    (Do this for every rewarded ad unit you use.)
 3. Watch one rewarded ad with a **release build** that uses your real ad unit. Test ads in
    development (`TestIds.REWARDED`) never send confirmations.
+   Put each rewarded unit's number (after the `/`) in `.env` as `ADMOB_SSV_AD_UNITS='7999410522'`
+   (comma-separated). Confirmations for any other ad unit are ignored.
 4. In the app: Admin › Settings › Anti-fraud should show "Google ad confirmations are arriving".
    Then switch on **Only reward ads Google confirms**.
 
@@ -107,5 +109,15 @@ These stay in `.env` on purpose, so an admin can't lock every admin out from ins
 ADMIN_SITE_ALLOWED_IPS='203.0.113.7'          # Django admin website
 ADMIN_API_ALLOWED_IPS=''                      # in-app admin console; leave empty if admins use mobile data
 ```
-Also set `NUM_PROXIES='1'` in production so Django sees the real visitor IP behind nginx.
-Without it, every visitor looks like nginx's IP, and the flood limits would hit everyone together.
+`NUM_PROXIES=1` (set in docker-compose.yml) makes Django use the real visitor IP reported by nginx.
+Without it, every visitor looks like nginx's IP: sign-in limits would hit everyone together, and the
+flood limits and blocked-IP list would not work. If you add another proxy in front of nginx (such as
+Cloudflare), follow the Cloudflare note above so nginx passes on the real address.
+
+## 6. Admin sign-in and password recovery
+Admins sign in with username/email + password only. Google sign-in and email reset codes are refused for
+admin accounts, so access to a mailbox is not enough to open the console. A forgotten admin password is
+changed on the server:
+```bash
+docker compose exec backend python manage.py changepassword <username>
+```

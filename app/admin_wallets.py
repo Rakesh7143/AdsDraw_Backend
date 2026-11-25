@@ -36,6 +36,7 @@ from rest_framework.response import Response
 from .admin_users import ADMIN
 from .models import WithdrawalRequest
 from .security import audit, conf
+from .xlsx_safe import xl_row
 
 User = get_user_model()
 PAGE = 20
@@ -43,7 +44,7 @@ MONEY = DecimalField(max_digits=12, decimal_places=2)
 ZERO = Value(Decimal('0.00'), output_field=MONEY)
 OPEN_WITHDRAWAL = ('pending', 'approved')
 SALT = 'admin-wallets-export'
-LINK_MAX_AGE = 300  # seconds the download link stays valid
+LINK_MAX_AGE = 120  # seconds the download link stays valid
 FILTER_KEYS = ('search', 'sort', 'status', 'min', 'max')
 
 SORTS = {
@@ -256,10 +257,10 @@ def build_workbook(f):
     for u in qs.iterator():
         n += 1
         eligible = u.balance >= min_withdrawal
-        ws.append([n, u.id, u.username, _name(u), u.email or '', u.phone_number or '',
-                   timezone.localtime(u.date_joined).date(), 'Active' if u.is_active else 'Blocked',
-                   _f(u.balance), _f(u.earned), _f(u.withdrawn), 'Yes' if eligible else 'No',
-                   _f(u.open_withdrawal_amount) or None, u.referral_count])
+        ws.append(xl_row([n, u.id, u.username, _name(u), u.email or '', u.phone_number or '',
+                          timezone.localtime(u.date_joined).date(), 'Active' if u.is_active else 'Blocked',
+                          _f(u.balance), _f(u.earned), _f(u.withdrawn), 'Yes' if eligible else 'No',
+                          _f(u.open_withdrawal_amount) or None, u.referral_count]))
         r = ws.max_row
         ws.cell(row=r, column=7).number_format = 'DD-MMM-YYYY'
         for col in (9, 10, 11, 13):

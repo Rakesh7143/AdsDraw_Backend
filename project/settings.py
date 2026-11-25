@@ -181,7 +181,8 @@ REST_FRAMEWORK = {
         # API is JWT-only. SessionAuthentication made DRF demand a CSRF token
         # whenever the mobile app sent back a session cookie (-> 403 on login).
         # The Django admin keeps its own session login.
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # (SessionJWTAuthentication also refuses access tokens of a signed-out session.)
+        'app.auth_tokens.SessionJWTAuthentication',
     ),
     # Global caps + per-endpoint limits (see app/throttles.py ENDPOINT_RULES).
     'DEFAULT_THROTTLE_CLASSES': [
@@ -193,11 +194,12 @@ REST_FRAMEWORK = {
         # global
         'anon': os.getenv('THROTTLE_ANON', '60/min'),
         'user': os.getenv('THROTTLE_USER', '300/min'),
-        # auth (attached to the views)
-        'login': '7/min',
-        'register': '5/min',
-        'otp': '4/min',
-        'password_reset': '4/min',
+        # auth (attached to the views). Per IP, and many mobile users share one carrier IP, so these
+        # are not tiny: each account is protected by its own login lock-out and code limits.
+        'login': '20/min',
+        'register': '10/min',
+        'otp': '15/min',
+        'password_reset': '15/min',
         'support': '5/hour',
         # per-endpoint (EndpointRateThrottle)
         'token_refresh': '30/min',
@@ -218,8 +220,9 @@ REST_FRAMEWORK = {
         'admin_write': '120/min',
         'admin_sensitive': '60/hour',
     },
-    # Behind nginx set NUM_PROXIES=1 so the real client IP (X-Forwarded-For) is used.
-    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '0')) or None,
+    # Behind nginx set NUM_PROXIES=1 so the real client IP (X-Forwarded-For) is used. 0 = ignore that
+    # header. Never None: DRF would then trust the whole header, so a client could pick its own identity.
+    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '0') or 0),
 }
 
 
@@ -350,6 +353,10 @@ DEVICE_REGISTRATION_COOLDOWN_HOURS = 24
 # Google Sign-In: OAuth client IDs whose ID tokens we accept (comma-separated).
 # Must include the "Web application" client ID the app passes to GoogleSignin.configure().
 GOOGLE_CLIENT_IDS = env_list('GOOGLE_CLIENT_IDS')
+
+# AdMob rewarded ad units whose server-side confirmations we accept (the number after the "/").
+# Google signs confirmations for every AdMob publisher, so other units must not count.
+ADMOB_SSV_AD_UNITS = env_list('ADMOB_SSV_AD_UNITS', '7999410522')
 
 # Admin-generated password reset links expire after 24 hours
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24

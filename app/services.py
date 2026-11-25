@@ -105,7 +105,10 @@ def create_withdrawal_request(user, amount):
 
 
 def _pay_first_withdrawal_referral_bonus(withdrawal):
-    """Give the referrer a one-time bonus on the referred user's first approved withdrawal."""
+    """
+    Give the referrer a one-time bonus on the referred user's first PAID withdrawal. Not on approval:
+    an approved request can still be rejected (and refunded), which must not leave the bonus behind.
+    """
     bonus = conf('REFERRAL_FIRST_WITHDRAWAL_BONUS')
 
     referral = (
@@ -156,8 +159,6 @@ def approve_withdrawal(withdrawal_id, admin_user, notify=True):
         wallet.available_balance -= withdrawal.amount
         wallet.total_withdrawn += withdrawal.amount
         wallet.save(update_fields=['available_balance', 'total_withdrawn', 'updated_at'])
-
-        _pay_first_withdrawal_referral_bonus(withdrawal)
 
         withdrawal.status = 'approved'
         withdrawal.approved_by = admin_user
@@ -215,6 +216,7 @@ def mark_withdrawal_paid(withdrawal_id, admin_user):
         if withdrawal.status == 'pending':
             withdrawal = approve_withdrawal(withdrawal_id, admin_user, notify=False)
 
+        _pay_first_withdrawal_referral_bonus(withdrawal)
         withdrawal.status = 'paid'
         withdrawal.paid_at = timezone.now()
         withdrawal.save()

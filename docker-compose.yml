@@ -46,6 +46,8 @@ services:
       # Django asks CrowdSec whether a visitor is banned (admin switch in Settings › Attack protection).
       # Also put CROWDSEC_BOUNCER_KEY in .env - see SECURITY_SETUP.md.
       CROWDSEC_LAPI_URL: http://crowdsec:8080
+      # nginx is the one proxy in front of Django: use the visitor IP it reports.
+      NUM_PROXIES: "1"
     depends_on:
       redis:
         condition: service_healthy

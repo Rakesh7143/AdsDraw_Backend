@@ -16,13 +16,14 @@ import base64
 import json
 import logging
 from datetime import timedelta
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote
 
 import requests
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
@@ -83,16 +84,25 @@ def verify_query(query_string):
     """
     Checks a raw SSV query string. Returns the parsed params (dict) or raises SSVError.
     Google signs everything before '&signature='; signature and key_id are always the last two params.
+    Only the signed part is parsed, and nothing else may follow it: an extra "&user_id=..." added after
+    the signature would otherwise replace the signed value.
     """
     marker = '&signature='
     idx = query_string.find(marker)
     if idx <= 0:
         raise SSVError('No signature')
-    message = query_string[:idx].encode()
-    params = dict(parse_qsl(query_string, keep_blank_values=True))
-    sig, key_id = params.get('signature', ''), params.get('key_id', '')
+    signed = query_string[:idx]
+    message = signed.encode()
+    tail = query_string[idx + 1:].split('&')
+    if len(tail) != 2 or not tail[1].startswith('key_id='):
+        raise SSVError('Unexpected parameters after the signature')
+    sig, key_id = unquote(tail[0][len('signature='):]), unquote(tail[1][len('key_id='):])
     if not sig or not key_id:
         raise SSVError('Missing signature or key_id')
+    pairs = parse_qsl(signed, keep_blank_values=True)
+    params = dict(pairs)
+    if len(params) != len(pairs):
+        raise SSVError('Repeated parameter')
     try:
         signature = base64.urlsafe_b64decode(sig + '=' * (-len(sig) % 4))
     except (ValueError, TypeError):
@@ -156,6 +166,12 @@ def admob_ssv_callback(request):
     tx = (params.get('transaction_id') or '')[:128]
     if not tx:
         return Response({'ok': False, 'error': 'no transaction'}, status=400)
+
+    if (params.get('ad_unit') or '') not in settings.ADMOB_SSV_AD_UNITS:
+        # Genuinely signed by Google, but for another app's ad (or the AdMob console's "Verify URL" test,
+        # which needs a 200). Nothing is stored, so it can never earn a reward.
+        logger.warning('AdMob SSV ignored: ad unit %r is not in ADMOB_SSV_AD_UNITS', (params.get('ad_unit') or '')[:64])
+        return Response({'ok': True, 'ignored': True})
 
     User = get_user_model()
     user = None

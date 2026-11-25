@@ -84,6 +84,7 @@ class RegistrationTests(BaseTestCase):
         response = self.client.post('/api/auth/register/initiate/', self.register_payload(), format='json')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(mail.outbox), 1)
+        registration_id = response.data['registration_id']
 
         reg_otp = RegistrationOTP.objects.get()
         stored = json.loads(reg_otp.user_data)
@@ -92,7 +93,7 @@ class RegistrationTests(BaseTestCase):
         self.assertTrue(check_password(STRONG_PASSWORD, stored['password_hash']))
 
         response = self.client.post('/api/auth/register/verify-otp/', {
-            'email': 'new@example.com', 'code': reg_otp.code, 'device_fingerprint': 'dev-1',
+            'email': 'new@example.com', 'code': reg_otp.code, 'device_fingerprint': 'dev-1', 'registration_id': registration_id,
         }, format='json')
         self.assertEqual(response.status_code, 201)
         user = CustomUser.objects.get(username='newuser')
@@ -103,7 +104,7 @@ class RegistrationTests(BaseTestCase):
 
         # The OTP cannot be reused
         response = self.client.post('/api/auth/register/verify-otp/', {
-            'email': 'new@example.com', 'code': reg_otp.code,
+            'email': 'new@example.com', 'code': reg_otp.code, 'registration_id': registration_id,
         }, format='json')
         self.assertEqual(response.status_code, 400)
 
@@ -419,13 +420,19 @@ class ReferralTests(BaseTestCase):
         self.assertEqual(Wallet.objects.get(user=self.referrer).available_balance, Decimal('50.00'))
 
     def test_first_withdrawal_bonus_paid_once(self):
-        from .services import approve_withdrawal, process_referral_bonus
+        from .services import approve_withdrawal, mark_withdrawal_paid, process_referral_bonus, reject_withdrawal_request
         process_referral_bonus(self.friend, self.referrer.referral_id)
         Wallet.objects.filter(user=self.friend).update(available_balance=Decimal('1000'), upi_id='f@upi')
         admin = make_user('admin', is_superuser=True)
+        # Approved but then rejected (and refunded): no bonus.
+        rejected = WithdrawalRequest.objects.create(user=self.friend, amount=Decimal('300'))
+        approve_withdrawal(rejected.pk, admin)
+        reject_withdrawal_request(rejected.pk)
+        self.assertFalse(ReferralReward.objects.filter(reward_type='first_withdrawal').exists())
+        self.assertEqual(Wallet.objects.get(user=self.referrer).available_balance, Decimal('10.00'))
         for _ in range(2):
             withdrawal = WithdrawalRequest.objects.create(user=self.friend, amount=Decimal('300'))
-            approve_withdrawal(withdrawal.pk, admin)
+            mark_withdrawal_paid(withdrawal.pk, admin)
         self.assertEqual(ReferralReward.objects.filter(reward_type='first_withdrawal').count(), 1)
         self.assertEqual(Wallet.objects.get(user=self.referrer).available_balance, Decimal('510.00'))
 
@@ -2315,6 +2322,7 @@ class DynamicProtectionSettingsTests(BaseTestCase):
         self.assertNotIn(429, codes)
 
 
+@override_settings(ADMOB_SSV_AD_UNITS=['1234567890'])
 class AdMobServerSideVerificationTests(BaseTestCase):
     """Rewards need Google's signed confirmation (AdMob SSV) when ADS_REQUIRE_SERVER_CHECK is on."""
 
@@ -2367,6 +2375,21 @@ class AdMobServerSideVerificationTests(BaseTestCase):
         self.assertEqual(self.google_calls(tamper=True).status_code, 403)
         self.assertEqual(self.google_calls(tx='tx9', key_id='999').status_code, 403)  # unknown key
         self.assertEqual(self.client.get('/api/ads/ssv/?transaction_id=x&user_id=1').status_code, 403)  # unsigned
+        self.assertFalse(AdRewardVerification.objects.exists())
+
+    def test_parameters_after_the_signature_are_rejected(self):
+        from .models import AdRewardVerification
+        signed = self.callback_query(tx='t1', user_id=999999)
+        for extra in (f'&user_id={self.user.pk}', '&transaction_id=other', '&signature=x', '&ad_unit=1'):
+            self.assertEqual(self.client.get(f'/api/ads/ssv/?{signed}{extra}').status_code, 403, extra)
+        self.assertFalse(AdRewardVerification.objects.exists())
+
+    @override_settings(ADMOB_SSV_AD_UNITS=['777'])
+    def test_other_publishers_ad_units_never_count(self):
+        from .models import AdRewardVerification
+        res = self.google_calls()
+        self.assertEqual(res.status_code, 200)  # the AdMob console's "Verify URL" needs a 200
+        self.assertTrue(res.data['ignored'])
         self.assertFalse(AdRewardVerification.objects.exists())
 
     # ── rewards ──
@@ -3529,3 +3552,272 @@ class PrizeSplitTests(TestCase):
         result.refresh_from_db()
         self.assertEqual(result.total_distributed, Decimal('1500.00'))
         self.assertEqual(self.client.get('/api/app-config/').json()['rules']['prize_tiers'], {'top': [25, 20, 15, 10, 8, 7, 5, 2, 2, 2], 'rest_percent': 4, 'equal_above': 50})
+
+
+def _png(width=4, height=4, name='q.png', mode='RGB'):
+    import io
+    from PIL import Image
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    buf = io.BytesIO()
+    Image.new(mode, (width, height)).save(buf, 'PNG')
+    return SimpleUploadedFile(name, buf.getvalue(), content_type='image/png')
+
+
+@override_settings(MEDIA_ROOT=__import__('tempfile').mkdtemp())
+class SecurityAuditRegressionTests(BaseTestCase):
+    """Fixes from the November 2026 security audit."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = make_user('audituser', email='audit@example.com')
+        self.admin = make_user('auditadmin', email='admin@example.com', is_superuser=True, is_staff=True)
+
+    def login(self, username='audituser'):
+        return self.client.post('/api/auth/login/', {'login_input': username, 'password': STRONG_PASSWORD}, format='json').data
+
+    def bearer(self, token):
+        api = APIClient()
+        api.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+        return api
+
+    def register(self, username, password, email='vic@example.com'):
+        return self.client.post('/api/auth/register/initiate/', {
+            'username': username, 'email': email, 'password': password, 'password_confirm': password}, format='json')
+
+    def fund(self, amount='1000'):
+        Wallet.objects.filter(user=self.user).update(available_balance=Decimal(amount), total_earned=Decimal(amount), upi_id='audit@upi')
+
+    # ── draw ──
+    def test_winning_number_is_hidden_until_announced(self):
+        result = Result.objects.create(date=timezone.localdate(), winning_number=42, status='pending')
+        api = self.as_user(self.user)
+        res = api.get(f'/api/daily-winners/{result.pk}/')
+        self.assertEqual(res.status_code, 404)
+        self.assertNotIn('42', str(res.content))
+        self.assertEqual(api.get('/api/daily-winners/999999/').status_code, 404)
+        Result.objects.filter(pk=result.pk).update(status='announced')
+        self.assertEqual(api.get(f'/api/daily-winners/{result.pk}/').data['winning_number'], 42)
+
+    # ── rate limits ──
+    def test_sign_in_rate_limits_really_apply(self):
+        from django.conf import settings
+        rates = settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']
+        for scope, path, body in (
+            ('login', '/api/auth/login/', {'login_input': 'nobody', 'password': 'x'}),
+            ('register', '/api/auth/register/initiate/', {'username': 'x'}),
+            ('otp', '/api/auth/verify-otp/', {'email': 'x@example.com', 'code': '1'}),
+            ('password_reset', '/api/auth/forgot-password/', {'email': 'x@example.com'}),
+        ):
+            cache.clear()
+            limit = int(rates[scope].split('/')[0])
+            codes = []
+            for i in range(limit + 1):
+                data = {**body, **({'login_input': f'nobody{i}'} if scope == 'login' else {})}
+                # a made-up X-Forwarded-For must not give a fresh allowance
+                codes.append(self.client.post(path, data, format='json', HTTP_X_FORWARDED_FOR=f'203.0.113.{i}').status_code)
+            self.assertNotIn(429, codes[:limit], scope)
+            self.assertEqual(codes[-1], 429, scope)
+
+    def test_reset_codes_are_capped_per_account(self):
+        from .views import OTP_SENDS_PER_HOUR
+        for _ in range(OTP_SENDS_PER_HOUR + 3):
+            self.assertEqual(self.client.post('/api/auth/forgot-password/', {'email': 'audit@example.com'}, format='json').status_code, 200)
+        self.assertEqual(len(mail.outbox), OTP_SENDS_PER_HOUR)
+        self.assertEqual(OTP.objects.filter(is_used=False).count(), 1)  # only the newest code works
+
+    def test_wrong_reset_codes_are_capped_per_day(self):
+        from .views import OTP_WRONG_PER_DAY, otp_limit_reached
+        OTP.objects.create(email='audit@example.com', code='123456', is_used=True, attempts=OTP_WRONG_PER_DAY)
+        OTP.objects.update(created_at=timezone.now() - timedelta(hours=5))
+        self.assertTrue(otp_limit_reached(OTP, 'Audit@example.com'))
+        OTP.objects.update(created_at=timezone.now() - timedelta(hours=25))
+        self.assertFalse(otp_limit_reached(OTP, 'audit@example.com'))
+
+    def test_code_that_could_not_be_sent_is_dead_and_not_revealed(self):
+        with mock.patch('app.views.mailer.send_code', side_effect=OSError('smtp down')):
+            res = self.client.post('/api/auth/forgot-password/', {'email': 'audit@example.com'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data, self.client.post('/api/auth/forgot-password/', {'email': 'nobody@example.com'}, format='json').data)
+        self.assertFalse(OTP.objects.filter(is_used=False).exists())
+
+    # ── admin accounts ──
+    def test_admins_cannot_reset_by_email_code(self):
+        self.client.post('/api/auth/forgot-password/', {'email': 'admin@example.com'}, format='json')
+        self.assertFalse(OTP.objects.exists())
+        OTP.objects.create(email='admin@example.com', code='123456')
+        res = self.client.post('/api/auth/reset-password/', {
+            'email': 'admin@example.com', 'code': '123456', 'new_password': 'An0ther!Strong'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password(STRONG_PASSWORD))
+
+    @override_settings(GOOGLE_CLIENT_IDS=['cid'])
+    def test_admins_cannot_sign_in_with_google(self):
+        info = {'aud': 'cid', 'email': 'admin@example.com', 'email_verified': True}
+        with mock.patch('app.views.google_id_token.verify_oauth2_token', return_value=info):
+            res = self.client.post('/api/auth/google/', {'id_token': 'x'}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertNotIn('access', res.data)
+
+    def test_money_is_read_only_in_django_admin(self):
+        from django.contrib.admin.sites import site
+        request = mock.Mock(user=self.admin)
+        for model in (Wallet, Result, Winner, Referral, ReferralReward):
+            ma = site._registry[model]
+            self.assertFalse(ma.has_change_permission(request) or ma.has_add_permission(request) or ma.has_delete_permission(request), model)
+
+    # ── registration ──
+    def test_someone_else_cannot_replace_a_pending_sign_up(self):
+        mine = self.register('victim1', 'Victim-Pass-77!').data['registration_id']
+        RegistrationOTP.objects.update(code='111111')
+        self.assertEqual(self.register('evil1', 'Attacker-Pass-77!').status_code, 200)
+        RegistrationOTP.objects.filter(user_data__contains='evil1').update(code='222222')
+
+        def verify(code, rid):
+            return self.client.post('/api/auth/register/verify-otp/', {
+                'email': 'vic@example.com', 'code': code, 'registration_id': rid}, format='json')
+        self.assertEqual(verify('222222', mine).status_code, 400)  # the code from the other person's email
+        self.assertEqual(verify('111111', '').status_code, 400)
+        self.assertEqual(verify('111111', 'guess').status_code, 400)
+        self.assertEqual(verify('111111', mine).status_code, 201)
+        user = CustomUser.objects.get(email='vic@example.com')
+        self.assertEqual(user.username, 'victim1')
+        self.assertTrue(user.check_password('Victim-Pass-77!'))
+
+    def test_sign_up_codes_are_capped_per_email(self):
+        from .views import OTP_SENDS_PER_HOUR
+        codes = [self.register(f'person{i}', STRONG_PASSWORD).status_code for i in range(OTP_SENDS_PER_HOUR + 1)]
+        self.assertEqual(codes, [200] * OTP_SENDS_PER_HOUR + [429])
+
+    def test_username_rules_at_sign_up(self):
+        for bad in ('=HYPERLINK("//x","y")', 'a b c', 'line\nbreak', 'ab'):
+            self.assertEqual(self.register(bad, STRONG_PASSWORD).status_code, 400, bad)
+
+    def test_device_limit_is_checked_again_when_the_account_is_created(self):
+        rid = self.register('dev1', STRONG_PASSWORD).data['registration_id']
+        code = RegistrationOTP.objects.get().code
+        with mock.patch('app.views.device_registration_error', side_effect=[None, 'Too many accounts from this device.']):
+            res = self.client.post('/api/auth/register/verify-otp/', {
+                'email': 'vic@example.com', 'code': code, 'registration_id': rid, 'device_fingerprint': 'fp'}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertFalse(CustomUser.objects.filter(username='dev1').exists())
+
+    # ── sessions ──
+    def test_old_access_token_stops_when_the_password_changes(self):
+        old = self.login()
+        res = self.bearer(old['access']).post('/api/auth/change-password/', {
+            'current_password': STRONG_PASSWORD, 'new_password': 'An0ther!Strong'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.bearer(old['access']).get('/api/wallet/').status_code, 401)
+        self.assertEqual(self.bearer(res.data['access']).get('/api/wallet/').status_code, 200)
+
+    def test_keeping_other_devices_signed_in_still_works(self):
+        phone, tablet = self.login(), self.login()
+        res = self.bearer(phone['access']).post('/api/auth/change-password/', {
+            'current_password': STRONG_PASSWORD, 'new_password': 'An0ther!Strong', 'logout_others': False}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.bearer(tablet['access']).get('/api/wallet/').status_code, 200)
+
+    def test_logout_ends_the_access_token_and_refreshed_ones(self):
+        s = self.login()
+        fresh = self.client.post('/api/auth/refresh/', {'refresh': s['refresh']}, format='json').data['access']
+        self.assertEqual(self.bearer(fresh).get('/api/wallet/').status_code, 200)
+        self.bearer(s['access']).post('/api/auth/logout/', {'refresh': s['refresh']}, format='json')
+        self.assertEqual(self.bearer(s['access']).get('/api/wallet/').status_code, 401)
+        self.assertEqual(self.bearer(fresh).get('/api/wallet/').status_code, 401)
+
+    # ── wallet & UPI ──
+    def test_upi_update_never_overwrites_a_payout(self):
+        import PIL.Image
+        from .services import create_withdrawal_request, mark_withdrawal_paid
+        self.fund()
+        w = create_withdrawal_request(self.user, Decimal('1000'))
+        real_open, paid = PIL.Image.open, []
+
+        def open_while_paying(*a, **k):
+            if not paid:
+                paid.append(mark_withdrawal_paid(w.pk, self.admin))
+            return real_open(*a, **k)
+        with mock.patch.object(PIL.Image, 'open', side_effect=open_while_paying):
+            res = self.as_user(self.user).put('/api/profile/upi/', {'upi_id': 'audit@upi', 'upi_scanner': _png()}, format='multipart')
+        self.assertTrue(paid)
+        self.assertEqual(res.status_code, 200, res.data)
+        wallet = Wallet.objects.get(user=self.user)
+        self.assertEqual((wallet.available_balance, wallet.total_withdrawn), (Decimal('0.00'), Decimal('1000.00')))
+
+    def test_profile_update_does_not_undo_a_block(self):
+        stale = CustomUser.objects.get(pk=self.user.pk)  # what the request read before the block
+        CustomUser.objects.filter(pk=self.user.pk).update(is_active=False)
+        self.assertEqual(self.as_user(stale).put('/api/auth/profile/', {'first_name': 'Pat'}, format='json').status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.first_name, self.user.is_active), ('Pat', False))
+
+    def test_upi_is_locked_while_a_withdrawal_is_open(self):
+        from .services import create_withdrawal_request, reject_withdrawal_request
+        self.fund()
+        w = create_withdrawal_request(self.user, Decimal('500'))
+        api = self.as_user(self.user)
+        self.assertEqual(api.put('/api/profile/upi/', {'upi_id': 'other@upi'}, format='json').status_code, 409)
+        self.assertEqual(api.put('/api/profile/upi/', {'upi_id': 'audit@upi'}, format='json').status_code, 200)  # nothing changes
+        # Admins always see the UPI ID of the request, even if the wallet differs.
+        Wallet.objects.filter(user=self.user).update(upi_id='sneaky@upi')
+        admin = self.as_user(self.admin)
+        self.assertEqual(admin.get(f'/api/admin/withdrawal/{w.pk}/').data['upi_id'], 'audit@upi')
+        listing = str(admin.get('/api/admin/payment-requests/').data)
+        self.assertIn('audit@upi', listing)
+        self.assertNotIn('sneaky@upi', listing)
+        reject_withdrawal_request(w.pk)
+        mail.outbox.clear()
+        self.assertEqual(api.put('/api/profile/upi/', {'upi_id': 'other@upi'}, format='json').status_code, 200)
+        self.assertTrue(any('UPI details' in m.subject for m in mail.outbox))
+
+    def test_upi_qr_name_is_random_old_ones_are_removed_and_deletion_erases_it(self):
+        import os
+        from .account_api import anonymise_account
+        api = self.as_user(self.user)
+        paths = []
+        for _ in range(2):
+            res = api.put('/api/profile/upi/', {'upi_id': 'audit@upi', 'upi_scanner': _png(name='my-qr.png')}, format='multipart')
+            self.assertEqual(res.status_code, 200)
+            scanner = Wallet.objects.get(user=self.user).upi_scanner
+            self.assertRegex(scanner.name, r'^upi_scanners/[0-9a-f]{32}\.png$')
+            paths.append(scanner.path)
+        self.assertEqual([os.path.exists(x) for x in paths], [False, True])
+        anonymise_account(self.user)
+        self.assertFalse(os.path.exists(paths[1]))
+
+    # ── uploads, exports, input ──
+    def test_huge_images_are_refused(self):
+        api = self.as_user(self.user)
+        bomb = _png(8000, 8000, mode='1')
+        self.assertLess(bomb.size, 100_000)
+        self.assertEqual(api.put('/api/auth/profile/', {'profile_pic': bomb}, format='multipart').status_code, 400)
+        self.assertEqual(api.put('/api/profile/upi/', {'upi_id': 'audit@upi', 'upi_scanner': _png(8000, 8000, mode='1')},
+                                 format='multipart').status_code, 400)
+
+    def test_payment_proof_content_is_checked(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.fund()
+        w = WithdrawalRequest.objects.create(user=self.user, amount=Decimal('300'))
+        admin, url = self.as_user(self.admin), f'/api/admin/withdrawal/{w.pk}/upload-proof/'
+        for name, body in (('p.pdf', b'<html>'), ('p.png', b'nope'), ('p.docx', b'PK')):
+            self.assertEqual(admin.post(url, {'proof_file': SimpleUploadedFile(name, body)}, format='multipart').status_code, 400, name)
+        w.refresh_from_db()
+        self.assertEqual(w.status, 'pending')
+        res = admin.post(url, {'proof_file': _png(name='ok.png')}, format='multipart')
+        self.assertEqual(res.status_code, 201, res.data)
+
+    def test_exports_never_contain_formulas(self):
+        import io
+        import openpyxl
+        from . import admin_wallets, picks_export
+        CustomUser.objects.filter(pk=self.user.pk).update(first_name='=1+1', username='@cmd', phone_number='+919876543210')
+        PickedNumber.objects.create(user=self.user, picked_number=5)
+        today = timezone.localdate()
+        for body in (admin_wallets.build_workbook({})[0], picks_export.build_workbook(today, today)[0]):
+            cells = [c for ws in openpyxl.load_workbook(io.BytesIO(body)) for row in ws.iter_rows() for c in row]
+            self.assertFalse([c.value for c in cells if c.data_type == 'f'])
+            self.assertIn('+919876543210', [c.value for c in cells])  # phone numbers stay readable
+
+    def test_absurd_amount_is_a_normal_error(self):
+        self.assertEqual(self.as_user(self.user).post('/api/withdrawal/', {'amount': '1e40'}, format='json').status_code, 400)

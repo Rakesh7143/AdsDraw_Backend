@@ -30,6 +30,9 @@ ENV/
 db.sqlite3
 db.sqlite3-journal
 *.sqlite3
+# ...and every copy or backup of it (they hold password hashes, emails, UPI IDs and login tokens)
+*.sqlite3*
+*.backup*
 
 # User uploads (profile pics, UPI QR codes, payment proofs)
 media/
