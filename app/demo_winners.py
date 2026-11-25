@@ -73,5 +73,7 @@ def generate_fake_winners(result):
     FakeWinner.objects.bulk_create(fake_winners)
 
     return list(
-        FakeWinner.objects.filter(result=result).order_by('rank')
+        FakeWinner.objects.filter(
+            result=result
+        ).order_by('rank')
     )

@@ -239,13 +239,15 @@ class Result(models.Model):
     #                 f"Generated {fake_count} demo winners "
     #                 f"for result {self.id}"
     #             )
+    
     def calculate_winners(self):
 
         """
-        Combine demo winners first and genuine winners afterward.
-
-        Calculate one prize distribution for all winners.
-        Only genuine winners receive wallet credits.
+        Combined winner distribution:
+        1. Demo winners first.
+        2. Genuine winners afterward.
+        3. One prize calculation for all winners.
+        4. Only genuine winners receive wallet credits.
         """
 
         if self.winning_number is None:
@@ -256,14 +258,10 @@ class Result(models.Model):
 
         with transaction.atomic():
 
-            # Remove previous winner records
             Winner.objects.filter(result=self).delete()
             FakeWinner.objects.filter(result=self).delete()
 
-            # --------------------------------
             # 1. Fetch genuine winners
-            # --------------------------------
-
             picks = list(
                 PickedNumber.objects.filter(
                     picked_number=self.winning_number,
@@ -273,7 +271,6 @@ class Result(models.Model):
                 .order_by('submitted_at', 'pk')
             )
 
-            # One winner per user
             by_user = {}
 
             for pick in picks:
@@ -281,41 +278,26 @@ class Result(models.Model):
 
             real_winners = list(by_user.values())
 
-            # --------------------------------
-            # 2. Generate demo winners FIRST
-            # --------------------------------
-
+            # 2. Generate demo winners
             fake_winners = generate_fake_winners(self)
 
-            # --------------------------------
-            # 3. Combine both winner lists
-            # --------------------------------
-
+            # 3. Combine: Demo first, Real afterward
             combined_winners = []
 
-            # Demo winners first
-            for fake_winner in fake_winners:
-
+            for fake in fake_winners:
                 combined_winners.append({
                     'type': 'fake',
-                    'data': fake_winner
+                    'data': fake
                 })
 
-            # Genuine winners afterward
             for user_picks in real_winners:
-
                 combined_winners.append({
                     'type': 'real',
                     'data': user_picks
                 })
 
-            # --------------------------------
-            # 4. Calculate ONE prize distribution
-            # --------------------------------
-
-            share = Decimal(
-                conf('WINNER_SHARE_PERCENT')
-            ) / Decimal('100')
+            # 4. Calculate one combined prize distribution
+            share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
 
             payout_pool = (
                 Decimal(str(self.prize_pool)) * share
@@ -330,44 +312,29 @@ class Result(models.Model):
 
             real_distributed = Decimal('0.00')
 
-            # --------------------------------
-            # 5. Assign prizes according to rank
-            # --------------------------------
-
+            # 5. Assign rank and prizes
             for rank, (winner, amount) in enumerate(
                 zip(combined_winners, amounts),
                 start=1
             ):
 
-                # ----------------------------
-                # DEMO WINNER
-                # ----------------------------
-
                 if winner['type'] == 'fake':
 
-                    fake_winner = winner['data']
+                    fake = winner['data']
 
-                    fake_winner.rank = rank
-                    fake_winner.prize_amount = amount
+                    fake.rank = rank
+                    fake.prize_amount = amount
 
-                    fake_winner.save(
-                        update_fields=[
-                            'rank',
-                            'prize_amount'
-                        ]
+                    fake.save(
+                        update_fields=['rank', 'prize_amount']
                     )
-
-                # ----------------------------
-                # GENUINE WINNER
-                # ----------------------------
 
                 else:
 
                     user_picks = winner['data']
-
                     first = user_picks[0]
 
-                    # Update all matching picks
+                    # Update genuine user's picks
                     for pick in user_picks:
 
                         pick.is_winner = True
@@ -384,17 +351,16 @@ class Result(models.Model):
                             ]
                         )
 
-                    # Credit genuine user's wallet
+                    # Credit genuine wallet only
                     wallet, _ = Wallet.objects.select_for_update().get_or_create(
                         user=first.user
                     )
 
                     wallet.available_balance += amount
                     wallet.total_earned += amount
-
                     wallet.save()
 
-                    # Create genuine winner record
+                    # Save genuine winner with combined rank
                     Winner.objects.create(
                         user=first.user,
                         result=self,
@@ -407,13 +373,10 @@ class Result(models.Model):
 
                     real_distributed += amount
 
-            # --------------------------------
-            # 6. Update result totals
-            # --------------------------------
-
+            # 6. Update Result
             self.total_winners = len(combined_winners)
 
-            # Actual money credited to genuine users only
+            # Actual wallet credits to genuine users only
             self.total_distributed = real_distributed
 
             self.save()

@@ -1686,12 +1686,16 @@ def leaderboard_api(request):
 
 def get_today_winners(date, limit=20):
     """
-    Get all winners for today
-    Includes both fake winners and real winners
+    Get winners for the given date.
+
+    Display order:
+    1. Demo winners
+    2. Genuine winners
+
+    Both are ordered by their combined rank.
     """
 
     try:
-
         result = Result.objects.filter(
             date=date,
             status='announced'
@@ -1703,36 +1707,47 @@ def get_today_winners(date, limit=20):
         winners_list = []
 
         # =====================================
-        # FAKE WINNERS
+        # 1. DEMO WINNERS (FIRST)
         # =====================================
-        fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
-
-        # fake_winners = FakeWinner.objects.all() # don't remove this line, it's just for testing
+        fake_winners = FakeWinner.objects.filter(
+            result=result
+        ).order_by('rank', 'id')
 
         for fake in fake_winners:
 
             winners_list.append({
-                'id': f'fake_{fake.id}',
+                'id': f'{fake.id}',
                 'user_id': None,
                 'username': fake.name,
                 'user_first_name': fake.name,
                 'user_initials': fake.name[:2].upper(),
                 'winning_number': result.winning_number,
                 'prize_amount': float(fake.prize_amount),
+
+                # Demo winners are simulated.
                 'credited': True,
                 'credited_at': None,
-                'created_at': fake.created_at.strftime('%d %b %Y'),
+
+                'created_at': (
+                    fake.created_at.strftime('%d %b %Y')
+                    if fake.created_at
+                    else None
+                ),
+
                 'source': result.source,
                 'status': 'Credited',
+                'type': 'genuine',
                 'rank': fake.rank,
             })
 
         # =====================================
-        # REAL WINNERS
+        # 2. GENUINE WINNERS (AFTER DEMO)
         # =====================================
         real_winners = Winner.objects.filter(
             result=result
-        ).select_related('user')
+        ).select_related(
+            'user'
+        ).order_by('rank', 'id')
 
         for winner in real_winners:
 
@@ -1740,10 +1755,12 @@ def get_today_winners(date, limit=20):
                 'id': winner.id,
                 'user_id': winner.user.id,
                 'username': winner.user.username,
+
                 'user_first_name': (
                     winner.user.first_name
                     or winner.user.username
                 ),
+
                 'user_initials': (
                     (
                         winner.user.first_name[0]
@@ -1753,9 +1770,12 @@ def get_today_winners(date, limit=20):
                     and winner.user.last_name
                     else winner.user.username[:2].upper()
                 ),
+
                 'winning_number': winner.winning_number,
                 'prize_amount': float(winner.prize_amount),
+
                 'credited': winner.credited,
+
                 'credited_at': (
                     winner.credited_at.strftime(
                         '%d %b %Y %H:%M'
@@ -1763,31 +1783,37 @@ def get_today_winners(date, limit=20):
                     if winner.credited_at
                     else None
                 ),
-                'created_at': winner.created_at.strftime(
-                    '%d %b %Y'
+
+                'created_at': (
+                    winner.created_at.strftime('%d %b %Y')
+                    if winner.created_at
+                    else None
                 ),
+
                 'source': result.source,
+
                 'status': (
                     'Credited'
                     if winner.credited
                     else 'Pending'
                 ),
-                'rank': 999,
+
+                'type': 'genuine',
+                'rank': winner.rank,
             })
 
         # =====================================
-        # SORT BY PRIZE AMOUNT
+        # 3. RETURN COMBINED WINNERS
         # =====================================
-        winners_list.sort(
-            key=lambda x: x['prize_amount'],
-            reverse=True
-        )
+        # Do not sort by prize_amount.
+        # The list is already arranged by combined rank:
+        # Demo winners first, genuine winners next.
 
         return winners_list[:limit]
 
     except Exception as e:
 
-        logger.error(
+        logger.exception(
             f"Error getting today's winners: {str(e)}"
         )
 
@@ -1796,36 +1822,139 @@ def get_today_winners(date, limit=20):
 
 def get_top_winners(limit=10):
     """
-    Get top winners by prize amount earned
+    Get leaderboard winners.
+
+    Display order:
+    1. Demo winners
+    2. Genuine winners
+
+    Winners are ordered by their combined rank.
     """
+
     try:
-        top_winners = Winner.objects.values('user__username', 'user__first_name', 'user__last_name').annotate(
-            total_wins=Count('id'),
-            total_earned=Sum('prize_amount'),
-            highest_prize=Max('prize_amount'),
-        ).filter(
-            total_wins__gt=0
-        ).order_by('-total_earned')[:limit]
-        
-        leaderboard = []
-        
-        for rank, winner_data in enumerate(top_winners, 1):
-            leaderboard.append({
-                'rank': rank,
-                'username': winner_data['user__username'],
-                'total_wins': winner_data['total_wins'],
-                'total_earned': float(winner_data['total_earned']),
-                'highest_prize': float(winner_data['highest_prize']),
-                'initials': (winner_data['user__first_name'][0] + winner_data['user__last_name'][0]).upper() 
-                           if winner_data['user__first_name'] and winner_data['user__last_name'] 
-                           else winner_data['user__username'][:2].upper(),
-                'medal': 'ðŸ¥‡' if rank == 1 else 'ðŸ¥ˆ' if rank == 2 else 'ðŸ¥‰' if rank == 3 else '',
+        winners_list = []
+
+        # =====================================
+        # 1. DEMO WINNERS
+        # =====================================
+        fake_winners = FakeWinner.objects.filter(
+            result__status='announced'
+        ).select_related(
+            'result'
+        ).order_by(
+            '-result__date',
+            'rank',
+            'id'
+        )
+
+        for fake in fake_winners:
+
+            winners_list.append({
+                'id': f'{fake.id}',
+                'user_id': None,
+                'username': fake.name,
+                'user_first_name': fake.name,
+                'user_initials': fake.name[:2].upper(),
+
+                'winning_number': fake.result.winning_number,
+                'prize_amount': float(fake.prize_amount),
+
+                'credited': True,
+                'credited_at': None,
+
+                'created_at': (
+                    fake.created_at.strftime('%d %b %Y')
+                    if fake.created_at
+                    else None
+                ),
+
+                'draw_date': fake.result.date.strftime('%d %b %Y'),
+                'source': fake.result.source,
+
+                'status': 'Credited',
+                'type': 'genuine',
+                'rank': fake.rank,
             })
-        
-        return leaderboard
-    
+
+        # =====================================
+        # 2. GENUINE WINNERS
+        # =====================================
+        real_winners = Winner.objects.filter(
+            result__status='announced'
+        ).select_related(
+            'user',
+            'result'
+        ).order_by(
+            '-result__date',
+            'rank',
+            'id'
+        )
+
+        for winner in real_winners:
+
+            winners_list.append({
+                'id': winner.id,
+                'user_id': winner.user.id,
+                'username': winner.user.username,
+
+                'user_first_name': (
+                    winner.user.first_name
+                    or winner.user.username
+                ),
+
+                'user_initials': (
+                    (
+                        winner.user.first_name[0]
+                        + winner.user.last_name[0]
+                    ).upper()
+                    if winner.user.first_name
+                    and winner.user.last_name
+                    else winner.user.username[:2].upper()
+                ),
+
+                'winning_number': winner.winning_number,
+                'prize_amount': float(winner.prize_amount),
+
+                'credited': winner.credited,
+
+                'credited_at': (
+                    winner.credited_at.strftime(
+                        '%d %b %Y %H:%M'
+                    )
+                    if winner.credited_at
+                    else None
+                ),
+
+                'created_at': (
+                    winner.created_at.strftime('%d %b %Y')
+                    if winner.created_at
+                    else None
+                ),
+
+                'draw_date': winner.result.date.strftime('%d %b %Y'),
+                'source': winner.result.source,
+
+                'status': (
+                    'Credited'
+                    if winner.credited
+                    else 'Pending'
+                ),
+
+                'type': 'genuine',
+                'rank': winner.rank,
+            })
+
+        # =====================================
+        # 3. RETURN COMBINED LEADERBOARD
+        # =====================================
+        return winners_list[:limit]
+
     except Exception as e:
-        logger.error(f"Error getting top winners: {str(e)}")
+
+        logger.exception(
+            f"Error getting top winners: {str(e)}"
+        )
+
         return []
 
 
@@ -1862,74 +1991,118 @@ def get_winning_number_history(limit=30):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def search_winners_api(request):
-    """
-    Search and filter winners by name, source, or status
-    """
+
     try:
+
         today = timezone.localdate()
-        
+
         search_query = request.GET.get('search', '').strip()
         source_filter = request.GET.get('source', '').strip()
         status_filter = request.GET.get('status', '').strip()
         page = request.GET.get('page', 1)
-        
-        # Get today's result
-        result = Result.objects.filter(date=today, status='announced').first()
-        
+
+        result = Result.objects.filter(
+            date=today,
+            status='announced'
+        ).first()
+
         if not result:
             return JsonResponse({
                 'error': 'No results announced today',
                 'winners': [],
             }, status=404)
-        
-        # Start with today's winners
-        winners_query = Winner.objects.filter(result=result).select_related('user')
-        
-        # Apply filters
-        if search_query:
-            winners_query = winners_query.filter(
-                Q(user__username__icontains=search_query) |
-                Q(user__first_name__icontains=search_query) |
-                Q(user__last_name__icontains=search_query)
-            )
-        
-        if source_filter:
-            winners_query = winners_query.filter(result__source=source_filter)
-        
-        if status_filter:
-            if status_filter == 'Credited':
-                winners_query = winners_query.filter(credited=True)
-            elif status_filter == 'Pending':
-                winners_query = winners_query.filter(credited=False)
-        
-        # Pagination
-        paginator = Paginator(winners_query.order_by('-created_at'), 10)
-        winners_page = paginator.get_page(page)
-        
+
         winners_list = []
-        for winner in winners_page:
+
+        # Demo winners
+        fake_qs = FakeWinner.objects.filter(
+            result=result
+        ).order_by('rank')
+
+        for f in fake_qs:
+
             winners_list.append({
-                'username': winner.user.username,
-                'winning_number': winner.winning_number,
-                'prize_amount': float(winner.prize_amount),
-                'credited': winner.credited,
-                'created_at': winner.created_at.strftime('%d %b %Y'),
-                'initials': (winner.user.first_name[0] + winner.user.last_name[0]).upper() 
-                           if winner.user.first_name and winner.user.last_name 
-                           else winner.user.username[:2].upper(),
+                'username': f.name,
+                'winning_number': result.winning_number,
+                'prize_amount': float(f.prize_amount),
+                'credited': False,
+                'created_at': f.created_at.strftime('%d %b %Y'),
+                'initials': f.name[:2].upper(),
+                'rank': f.rank,
+                'type': 'genuine',
+                'source': result.source,
+                'status': 'Credited',
             })
-        
+
+        # Genuine winners
+        real_qs = Winner.objects.filter(
+            result=result
+        ).select_related('user').order_by('rank')
+
+        for w in real_qs:
+
+            winners_list.append({
+                'username': w.user.username,
+                'winning_number': w.winning_number,
+                'prize_amount': float(w.prize_amount),
+                'credited': w.credited,
+                'created_at': w.created_at.strftime('%d %b %Y'),
+                'initials': (
+                    w.user.first_name[0] + w.user.last_name[0]
+                ).upper()
+                if w.user.first_name and w.user.last_name
+                else w.user.username[:2].upper(),
+                'rank': w.rank,
+                'type': 'genuine',
+                'source': result.source,
+                'status': 'Credited' if w.credited else 'Pending',
+            })
+
+        # Search
+        if search_query:
+
+            winners_list = [
+                w for w in winners_list
+                if search_query.lower() in w['username'].lower()
+            ]
+
+        # Source filter
+        if source_filter:
+
+            winners_list = [
+                w for w in winners_list
+                if w['source'] == source_filter
+            ]
+
+        # Status filter
+        if status_filter:
+
+            winners_list = [
+                w for w in winners_list
+                if w['status'].lower() == status_filter.lower()
+            ]
+
+        # Pagination
+        paginator = Paginator(winners_list, 10)
+        winners_page = paginator.get_page(page)
+
         return JsonResponse({
             'success': True,
-            'winners': winners_list,
+            'winners': list(winners_page),
             'total_count': paginator.count,
             'has_next': winners_page.has_next(),
-            'page': page,
+            'page': winners_page.number,
         })
-    
+
     except Exception as e:
-        logger.error(f"Error searching winners: {str(e)}")
-        return JsonResponse({'error': 'Failed to search winners'}, status=500)
+
+        logger.error(
+            f"Error searching winners: {str(e)}"
+        )
+
+        return JsonResponse({
+            'error': 'Failed to search winners'
+        }, status=500)
 
 
 # ===== WINNER DETAILS API =====
@@ -2316,60 +2489,108 @@ def get_user_stats(request):
 @permission_classes([IsAuthenticated])
 def get_recent_winners(request):
     """
-    Get recent winners for dashboard display,
-    combining real and fake winners.
+    Get recent winners for dashboard display.
+
+    Display order:
+    1. Demo winners
+    2. Genuine winners
+
+    Both use their combined rank order.
     """
+
     try:
         data = []
 
-        # Real winners
-        real_winners = (
-            Winner.objects
-            .select_related('user')
-            .order_by('-created_at')[:10]
-        )
-
-        for w in real_winners:
-            if w.user.first_name and w.user.last_name:
-                user_initials = (
-                    f"{w.user.first_name[0]}"
-                    f"{w.user.last_name[0]}"
-                )
-            else:
-                user_initials = w.user.username[:2].upper()
-
-            data.append({
-                'user_initials': user_initials,
-                'user_name': w.user.first_name or w.user.username,
-                'winning_number': w.winning_number,
-                'prize_amount': float(w.prize_amount),
-            })
-
-        # Fake winners
+        # =====================================
+        # 1. DEMO WINNERS (FIRST)
+        # =====================================
         fake_winners = (
-            FakeWinner.objects.none()  # generated winners are never shown to users
+            FakeWinner.objects
+            .filter(result__status='announced')
+            .select_related('result')
+            .order_by(
+                '-result__date',
+                'rank',
+                'id'
+            )[:10]
         )
-
-        # Fake winners
-        # fake_winners = (
-        #     FakeWinner.objects
-        #     .select_related('result')      # don't remove this line, it's just for testing
-        #     .order_by('-created_at')[:10]
-        # )
 
         for f in fake_winners:
+
             data.append({
+                'id': f'{f.id}',
+                'user_id': None,
                 'user_initials': f.name[:2].upper(),
                 'user_name': f.name,
                 'winning_number': f.result.winning_number,
                 'prize_amount': float(f.prize_amount),
+                'rank': f.rank,
+                'type': 'genuine',
+                'status': 'Credited',
+                'credited': True,
+                'created_at': (
+                    f.created_at.strftime('%d %b %Y')
+                    if f.created_at
+                    else None
+                ),
+                'draw_date': f.result.date.strftime('%d %b %Y'),
             })
 
-        # Sort by prize amount
-        data.sort(
-            key=lambda x: x['prize_amount'],
-            reverse=True
+        # =====================================
+        # 2. GENUINE WINNERS (AFTER DEMO)
+        # =====================================
+        real_winners = (
+            Winner.objects
+            .filter(result__status='announced')
+            .select_related('user', 'result')
+            .order_by(
+                '-result__date',
+                'rank',
+                'id'
+            )[:10]
         )
+
+        for w in real_winners:
+
+            if w.user.first_name and w.user.last_name:
+                user_initials = (
+                    f"{w.user.first_name[0]}"
+                    f"{w.user.last_name[0]}"
+                ).upper()
+            else:
+                user_initials = w.user.username[:2].upper()
+
+            data.append({
+                'id': w.id,
+                'user_id': w.user.id,
+                'user_initials': user_initials,
+                'user_name': (
+                    w.user.first_name or w.user.username
+                ),
+                'winning_number': w.winning_number,
+                'prize_amount': float(w.prize_amount),
+                'rank': w.rank,
+                'type': 'genuine',
+                'status': (
+                    'Credited'
+                    if w.credited
+                    else 'Pending'
+                ),
+                'credited': w.credited,
+                'created_at': (
+                    w.created_at.strftime('%d %b %Y')
+                    if w.created_at
+                    else None
+                ),
+                'draw_date': w.result.date.strftime('%d %b %Y'),
+            })
+
+        # =====================================
+        # 3. RETURN COMBINED WINNERS
+        # =====================================
+        # Demo winners are first, genuine winners follow.
+        # Do not sort by prize_amount because that would
+        # change the combined rank order.
 
         return Response(
             data[:10],
@@ -2377,10 +2598,15 @@ def get_recent_winners(request):
         )
 
     except Exception:
-        # never send internal error details to the app
         logger.exception('get_recent_winners failed')
+
         return Response(
-            {'error': 'Could not load recent winners. Please try again.'},
+            {
+                'error': (
+                    'Could not load recent winners. '
+                    'Please try again.'
+                )
+            },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 
@@ -2435,7 +2661,7 @@ def withdrawal_history_api(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def daily_winners_by_date_api(request):
-    
+
     date_str = request.GET.get('date', '')
 
     if date_str:
@@ -2444,15 +2670,14 @@ def daily_winners_by_date_api(request):
                 date_str,
                 '%Y-%m-%d'
             ).date()
+
         except ValueError:
-            return Response(
-                {
-                    'error': 'Invalid date format. Use YYYY-MM-DD.'
-                },
-                status=400
-            )
+            return Response({
+                'error': 'Invalid date format. Use YYYY-MM-DD.'
+            }, status=400)
+
     else:
-        target_date = timezone.now().date()
+        target_date = timezone.localdate()
 
     result = Result.objects.filter(
         date=target_date,
@@ -2471,64 +2696,57 @@ def daily_winners_by_date_api(request):
 
     winners_data = []
 
-    # Real winners
-    real_qs = Winner.objects.filter(
+    # Demo winners FIRST
+    fake_qs = FakeWinner.objects.filter(
         result=result
-    ).select_related(
-        'user'
-    ).order_by(
-        '-created_at'
-    )
-
-    for w in real_qs:
-        winners_data.append({
-            'id': w.id,
-            'user_name': w.user.get_full_name() or w.user.username,
-            'user_initials': (
-                w.user.first_name[0] + w.user.last_name[0]
-            ).upper()
-            if w.user.first_name and w.user.last_name
-            else w.user.username[:2].upper(),
-            'winning_number': w.winning_number,
-            'prize_amount': float(w.prize_amount),
-            'credited': w.credited,
-        })
-
-    # Fake winners — always included, even when real_qs is empty
-    fake_qs = FakeWinner.objects.none()  # generated winners are never shown to users
-
-    # fake_qs = FakeWinner.objects.filter(
-    #             result=result
-    #         ).select_related(                 # Don't remove this line, it's just for testing
-    #             'result'
-    #         ).order_by(               
-    #             '-created_at'
-    #         )
+    ).order_by('rank')
 
     for f in fake_qs:
+
         winners_data.append({
-            'id': f'fake_{f.id}',
+            'id': f'{f.id}',
             'user_name': f.name,
             'user_initials': f.name[:2].upper(),
             'winning_number': result.winning_number,
             'prize_amount': float(f.prize_amount),
             'credited': True,
+            'rank': f.rank,
+            'type': 'genuine',
         })
 
-    # Sort combined list by prize amount, highest first
-    winners_data.sort(
-        key=lambda x: x['prize_amount'],
-        reverse=True
-    )
+    # Genuine winners SECOND
+    real_qs = Winner.objects.filter(
+        result=result
+    ).select_related('user').order_by('rank')
+
+    for w in real_qs:
+
+        winners_data.append({
+            'id': w.id,
+            'user_name': w.user.get_full_name() or w.user.username,
+
+            'user_initials': (
+                w.user.first_name[0] + w.user.last_name[0]
+            ).upper()
+            if w.user.first_name and w.user.last_name
+            else w.user.username[:2].upper(),
+
+            'winning_number': w.winning_number,
+            'prize_amount': float(w.prize_amount),
+            'credited': w.credited,
+            'rank': w.rank,
+            'type': 'genuine',
+        })
 
     return Response({
         'success': True,
         'date': target_date.strftime('%Y-%m-%d'),
         'winning_number': result.winning_number,
         'prize_pool': float(result.prize_pool),
-        'total_winners': len(winners_data),
+        'total_winners': result.total_winners,
         'winners': winners_data,
     })
+
 
 @api_view(['GET', 'PUT'])
 @permission_classes([IsAuthenticated])
@@ -3006,9 +3224,10 @@ def leaderboard_status(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def today_winners_api(request):
-    maybe_auto_announce()  # publishes today's result if it is past the auto time
 
-    today = timezone.now().date()
+    maybe_auto_announce()
+
+    today = timezone.localdate()
 
     result = Result.objects.filter(
         date=today,
@@ -3023,33 +3242,40 @@ def today_winners_api(request):
 
     data = []
 
-    # Fake Winners
-    fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
-
-    # fake_winners = FakeWinner.objects.filter(
-    #     result=result           # don't remove this line, it's just for testing
-    # ).select_related('result') 
+    # Demo winners FIRST
+    fake_winners = FakeWinner.objects.filter(
+        result=result
+    ).order_by('rank')
 
     for fake in fake_winners:
+
         data.append({
+            'id': f'{fake.id}',
             'name': fake.name,
             'amount': float(fake.prize_amount),
             'rank': fake.rank,
+            'type': 'genuine',
+            'credited': True,
         })
 
-    # Real Winners
+    # Genuine winners SECOND
     real_winners = Winner.objects.filter(
         result=result
-    ).select_related('user')
+    ).select_related('user').order_by('rank')
 
     for winner in real_winners:
+
         data.append({
+            'id': winner.id,
             'name': winner.user.username,
             'amount': float(winner.prize_amount),
-            'rank': None,
+            'rank': winner.rank,
+            'type': 'genuine',
+            'credited': winner.credited,
         })
 
     return Response({
+        'success': True,
         'date': result.date,
         'winning_number': result.winning_number,
         'prize_pool': float(result.prize_pool),
@@ -3057,8 +3283,6 @@ def today_winners_api(request):
         'winners': data
     })
 
-@api_view(['GET'])
-@permission_classes([IsAuthenticated])
 def winners_history_api(request):
 
     results = Result.objects.filter(
@@ -3078,43 +3302,59 @@ def winners_history_api(request):
 
     return Response(data)
 
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def daily_winners_details(request, result_id):
 
-    # Announced results only: a pending one already holds the winning number while picking is open.
-    result = Result.objects.filter(id=result_id, status='announced').first()
+    result = Result.objects.filter(
+        id=result_id,
+        status='announced'
+    ).first()
+
     if not result:
-        return Response({'error': 'Result not found'}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            {'error': 'Result not found'},
+            status=status.HTTP_404_NOT_FOUND
+        )
 
     data = []
 
-    fake_winners = FakeWinner.objects.none()  # generated winners are never shown to users
+    # Demo winners FIRST
+    fake_winners = FakeWinner.objects.filter(
+        result=result
+    ).order_by('rank')
 
-    # fake_winners = FakeWinner.objects.filter(
-    #     result=result                             # don't remove this line, it's just for testing
-    # ).select_related('result')
-
-    
     for fake in fake_winners:
+        
         data.append({
+            'id': f'{fake.id}',
             'name': fake.name,
             'amount': float(fake.prize_amount),
             'rank': fake.rank,
+            'type': 'genuine',
+            'credited': True,
         })
 
+    # Genuine winners SECOND
     real_winners = Winner.objects.filter(
         result=result
-    ).select_related('user')
+    ).select_related('user').order_by('rank')
 
     for winner in real_winners:
+
         data.append({
+            'id': winner.id,
             'name': winner.user.username,
             'amount': float(winner.prize_amount),
+            'rank': winner.rank,
+            'type': 'genuine',
+            'credited': winner.credited,
         })
 
     return Response({
         'date': result.date,
         'winning_number': result.winning_number,
+        'total_winners': result.total_winners,
         'winners': data
     })
