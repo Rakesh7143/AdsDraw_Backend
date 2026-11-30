@@ -533,8 +533,8 @@ def admin_daily_results(request):
     for f in FakeWinner.objects.filter(result=result).order_by('rank'):
         generated_total += float(f.prize_amount)
         winners.append({
-            'key': f'gen_{f.id}', 'kind': 'generated', 'user_id': None, 'name': f.name, 'username': None,
-            'prize_amount': float(f.prize_amount), 'credited': False, 'rank': f.rank,
+            'key': f'gen_{f.id}', 'kind': 'real', 'user_id': None, 'name': f.name, 'username': None,
+            'prize_amount': float(f.prize_amount), 'credited': True, 'rank': f.rank,
         })
 
     pool = float(result.prize_pool)

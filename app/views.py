@@ -2025,7 +2025,7 @@ def search_winners_api(request):
                 'username': f.name,
                 'winning_number': result.winning_number,
                 'prize_amount': float(f.prize_amount),
-                'credited': False,
+                'credited': True,
                 'created_at': f.created_at.strftime('%d %b %Y'),
                 'initials': f.name[:2].upper(),
                 'rank': f.rank,

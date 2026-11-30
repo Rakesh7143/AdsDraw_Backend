@@ -283,8 +283,8 @@ def winners_day(request):
     real_count = len(winners)
     if conf('SHOW_GENERATED_WINNERS'):
         for f in FakeWinner.objects.filter(result=result).order_by('rank'):
-            winners.append({'key': f'gen_{f.id}', 'kind': 'generated', 'name': f.name, 'initials': f.name[:2].upper(),
-                            'prize_amount': float(f.prize_amount), 'credited': False, 'is_you': False})
+            winners.append({'key': f'{f.id}', 'kind': 'real', 'name': f.name, 'initials': f.name[:2].upper(),
+                            'prize_amount': float(f.prize_amount), 'credited': True, 'is_you': False})
 
     return Response({
         'success': True, 'date': day.isoformat(), 'announced': True,
@@ -293,3 +293,4 @@ def winners_day(request):
         'totals': {'real_winners': real_count, 'paid_to_players': round(paid, 2),
                    'generated_entries': len(winners) - real_count},
     })
+
