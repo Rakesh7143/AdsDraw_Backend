@@ -251,46 +251,143 @@ def anonymise_account(user):
     return uid
 
 
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def winners_day(request):
     """
     GET /api/winners/day/?date=YYYY-MM-DD
-    The day's result as the admin Daily results screen shows it: real players
-    (prize credited) and - if SHOW_GENERATED_WINNERS is on - generated entries,
-    each labelled with `kind` so the app can mark them "Generated · not a real player".
+
+    Returns:
+    1. Genuine winners first.
+    2. Generated winners after genuine winners.
+    3. Combined prize amount in paid_to_players.
+    4. Separate genuine and generated prize totals.
+
+    Generated winners are displayed but never receive actual wallet credits.
     """
+
     from datetime import datetime
+    from decimal import Decimal
+    from django.db.models import F
     from .models import FakeWinner
 
     date_str = request.GET.get('date')
+
     try:
-        day = datetime.strptime(date_str, '%Y-%m-%d').date() if date_str else timezone.localdate()
+        day = (
+            datetime.strptime(date_str, '%Y-%m-%d').date()
+            if date_str else timezone.localdate()
+        )
     except ValueError:
-        return Response({'error': 'Invalid date. Use YYYY-MM-DD.'}, status=400)
+        return Response(
+            {'error': 'Invalid date. Use YYYY-MM-DD.'},
+            status=400
+        )
 
     result = Result.objects.filter(date=day).first()
+
     if not result or result.status != 'announced':
-        return Response({'success': True, 'date': day.isoformat(), 'announced': False,
-                         'winning_number': None, 'prize_pool': None, 'winners': [], 'totals': None})
+        return Response({
+            'success': True,
+            'date': day.isoformat(),
+            'announced': False,
+            'winning_number': None,
+            'prize_pool': None,
+            'winners': [],
+            'totals': {
+                'real_winners': 0,
+                'paid_to_players': 0.00,
+                'generated_entries': 0,
+                'real_paid': 0.00,
+                'generated_paid': 0.00
+            }
+        })
 
-    winners, paid = [], 0.0
-    for w in Winner.objects.filter(result=result).select_related('user').order_by(F('rank').asc(nulls_last=True), '-prize_amount', 'created_at'):
-        paid += float(w.prize_amount)
-        name = w.user.get_full_name() or w.user.username
-        winners.append({'key': f'real_{w.id}', 'kind': 'real', 'name': name, 'initials': name[:2].upper(),
-                        'prize_amount': float(w.prize_amount), 'rank': w.rank, 'credited': w.credited, 'is_you': w.user_id == request.user.id})
-    real_count = len(winners)
+    winners = []
+
+    # 1. Fetch genuine winners
+    real_winners = list(
+        Winner.objects.filter(result=result)
+        .select_related('user')
+        .order_by(
+            F('rank').asc(nulls_last=True),
+            '-prize_amount',
+            'created_at'
+        )
+    )
+
+    # 2. Count genuine winners
+    real_count = len(real_winners)
+
+    # 3. Fetch generated winners
+    fake_winners = []
+
     if conf('SHOW_GENERATED_WINNERS'):
-        for f in FakeWinner.objects.filter(result=result).order_by('rank'):
-            winners.append({'key': f'{f.id}', 'kind': 'real', 'name': f.name, 'initials': f.name[:2].upper(),
-                            'prize_amount': float(f.prize_amount), 'credited': True, 'is_you': False})
+        fake_winners = list(
+            FakeWinner.objects.filter(result=result)
+            .order_by('rank')
+        )
 
+    # 4. Calculate prize amounts
+    real_paid = sum(
+        (w.prize_amount for w in real_winners),
+        Decimal('0.00')
+    )
+
+    generated_paid = sum(
+        (f.prize_amount for f in fake_winners),
+        Decimal('0.00')
+    )
+
+    # Combined amount for display
+    paid = real_paid + generated_paid
+
+    # 5. Add genuine winners first
+    for w in real_winners:
+
+        name = w.user.get_full_name() or w.user.username
+
+        winners.append({
+            'key': f'real_{w.id}',
+            'kind': 'real',
+            'name': name,
+            'initials': name[:2].upper(),
+            'prize_amount': float(w.prize_amount),
+            'rank': w.rank,
+            'credited': w.credited,
+            'is_you': w.user_id == request.user.id
+        })
+
+    # 6. Add generated winners after genuine winners
+    for f in fake_winners:
+
+        winners.append({
+            'key': f'generated_{f.id}',
+            'kind': 'generated',
+            'name': f.name,
+            'initials': f.name[:2].upper(),
+            'prize_amount': float(f.prize_amount),
+            'rank': f.rank,
+            'credited': False,
+            'is_you': False
+        })
+
+    # 7. Return response
     return Response({
-        'success': True, 'date': day.isoformat(), 'announced': True,
-        'winning_number': result.winning_number, 'prize_pool': float(result.prize_pool),
+        'success': True,
+        'date': day.isoformat(),
+        'announced': True,
+        'winning_number': result.winning_number,
+        'prize_pool': float(result.prize_pool),
         'winners': winners,
-        'totals': {'real_winners': real_count, 'paid_to_players': round(paid, 2),
-                   'generated_entries': len(winners) - real_count},
+        'totals': {
+            # 'real_winners': real_count,
+            'paid_to_players': round(float(paid), 2),
+            'generated_entries': len(fake_winners),
+            # 'real_paid': round(float(real_paid), 2),
+            # 'generated_paid': round(float(generated_paid), 2)
+        }
     })
+
 

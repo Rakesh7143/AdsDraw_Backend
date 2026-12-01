@@ -3250,12 +3250,12 @@ def today_winners_api(request):
     for fake in fake_winners:
 
         data.append({
-            'id': f'{fake.id}',
+            'id': f'fake_{fake.id}',
             'name': fake.name,
             'amount': float(fake.prize_amount),
             'rank': fake.rank,
-            'type': 'genuine',
-            'credited': True,
+            'type': 'generated',
+            'credited': False,
         })
 
     # Genuine winners SECOND
@@ -3266,7 +3266,7 @@ def today_winners_api(request):
     for winner in real_winners:
 
         data.append({
-            'id': winner.id,
+            'id': f'real_{winner.id}',
             'name': winner.user.username,
             'amount': float(winner.prize_amount),
             'rank': winner.rank,
@@ -3280,6 +3280,10 @@ def today_winners_api(request):
         'winning_number': result.winning_number,
         'prize_pool': float(result.prize_pool),
         'total_winners': result.total_winners,
+
+        # Actual amount credited to genuine players
+        'paid_to_players': float(result.total_distributed),
+
         'winners': data
     })
 
