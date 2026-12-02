@@ -26,4 +26,6 @@ urlpatterns = [
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
-    
+# JSON for /api/ paths, never Django's debug or HTML error pages
+handler404 = 'app.errors.handler404'
+handler500 = 'app.errors.handler500'

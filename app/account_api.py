@@ -11,6 +11,9 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import F
+
+from .cache_sync import invalidate_user
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -20,8 +23,11 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, Ou
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
-    AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, Wallet, Winner, WithdrawalRequest,
+    AdWatch, DailySpin, LoginEvent, PickedNumber, Referral, Result, UserLocation, Wallet, Winner, WithdrawalRequest,
 )
+from . import mail_outbox, mailer
+from .auth_tokens import access_for
+from .prize_split import tiers_payload
 from .security import client_ip, conf, settings_payload
 
 logger = logging.getLogger(__name__)
@@ -51,7 +57,8 @@ def app_config(request):
         'broadcast': cfg['BROADCAST_MESSAGE'],
         'support': {'email': cfg['SUPPORT_EMAIL_PUBLIC'], 'hours': cfg['SUPPORT_HOURS'],
                     'payout_sla_hours': cfg['PAYOUT_SLA_HOURS']},
-        'company': {'name': cfg['COMPANY_NAME'], 'address': cfg['COMPANY_ADDRESS'], 'gstin': cfg['COMPANY_GSTIN']},
+        'company': {'name': cfg['COMPANY_NAME'], 'address': cfg['COMPANY_ADDRESS'], 'gstin': cfg['COMPANY_GSTIN'],
+                    'grievance_officer': cfg['GRIEVANCE_OFFICER']},
         'ads': {
             'auto_enabled': cfg['AUTO_ADS_ENABLED'],
             'interval_minutes': cfg['AUTO_AD_INTERVAL_MINUTES'],
@@ -63,9 +70,10 @@ def app_config(request):
             'pick_close_minute': cfg['PICK_CLOSE_MINUTE'],
             'pick_close_time': f"{cfg['PICK_CLOSE_HOUR']:02d}:{cfg['PICK_CLOSE_MINUTE']:02d}",  # HH:MM result time
             'number_range': [settings.PICK_NUMBER_MIN, settings.PICK_NUMBER_MAX],
-            'auto_draw': cfg['RESULT_AUTO_ANNOUNCE'],
-            'auto_draw_time': auto_at,
+            # when players can expect the result - never how the number is chosen or whether it is automatic
+            'result_time': auto_at,
             'winner_share_percent': cfg['WINNER_SHARE_PERCENT'],
+            'prize_tiers': tiers_payload(),  # tiered split by who picked first, see app/prize_split.py
             'min_withdrawal': cfg['MIN_WITHDRAWAL_AMOUNT'],
             'ads_for_daily_pick': cfg['DAILY_AD_LIMIT'],
             'referral': {
@@ -89,7 +97,6 @@ def result_history(request):
         'prize_pool': float(r.prize_pool),
         'winners': r.total_winners,
         'paid': float(r.total_distributed),
-        'method': 'Random draw' if r.source == 'auto_random' else 'Set by admin',
         'announced_at': r.announced_at.isoformat() if r.announced_at else None,
     } for r in results]})
 
@@ -113,10 +120,26 @@ def change_password(request):
 
     user.set_password(new)
     user.save(update_fields=['password'])
-    if request.data.get('logout_others', True) not in (False, 'false', '0'):
+    signed_out = request.data.get('logout_others', True) not in (False, 'false', '0')
+    if signed_out:
         _logout_everywhere(user)
+    mailer.password_changed(user, request, signed_out=signed_out)
     refresh = RefreshToken.for_user(user)
-    return Response({'success': True, 'message': 'Password changed.', 'access': str(refresh.access_token), 'refresh': str(refresh)})
+    return Response({'success': True, 'message': 'Password changed.', 'access': str(access_for(refresh)), 'refresh': str(refresh)})
+
+
+# ── location (phone) ─────────────────────────────────────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def my_location(request):
+    """POST {city, region, country, country_code} — place names from the phone, only when the user
+    allowed location access. Coordinates are never sent or stored."""
+    from .geo import save_gps_location
+    data = request.data if isinstance(request.data, dict) else {}
+    saved = save_gps_location(request.user, data)
+    if not saved:
+        return Response({'error': 'No location details were sent.'}, status=400)
+    return Response({'success': True, 'location': saved})
 
 
 # ── sessions ─────────────────────────────────────────────
@@ -136,9 +159,10 @@ def login_activity(request):
 def logout_all(request):
     """Sign out every device. The caller gets fresh tokens so this device stays signed in."""
     _logout_everywhere(request.user)
+    mailer.signed_out_everywhere(request.user, request)
     refresh = RefreshToken.for_user(request.user)
     return Response({'success': True, 'message': 'Signed out of all other devices.',
-                     'access': str(refresh.access_token), 'refresh': str(refresh)})
+                     'access': str(access_for(refresh)), 'refresh': str(refresh)})
 
 
 # ── my data ──────────────────────────────────────────────
@@ -182,12 +206,27 @@ def delete_account(request):
     if user.has_usable_password() and not user.check_password(request.data.get('password') or ''):
         return Response({'error': 'Password is incorrect.', 'errors': {'password': ['Incorrect password.']}}, status=400)
     if user.is_superuser:
-        return Response({'error': 'Admin accounts cannot be deleted from the app.'}, status=403)
+        return Response({'error': 'Admins delete their account from Admin › Admins › My account.'}, status=403)
     if WithdrawalRequest.objects.filter(user=user, status__in=('pending', 'approved')).exists():
         return Response({'error': 'You have a withdrawal in progress. Wait until it is paid or rejected.'}, status=400)
 
+    email, name = user.email, (user.first_name or user.username)
+    wallet = Wallet.objects.filter(user=user).first()
+    balance = wallet.available_balance if wallet else 0
+    uid = anonymise_account(user)
+    mailer.account_deleted(email, name, balance)
+    logger.info('User %s deleted their account', uid)
+    return Response({'success': True, 'message': 'Your account has been deleted.'})
+
+
+def anonymise_account(user):
+    """
+    Deletes an account the way the app does it: personal details removed, login blocked,
+    signed out everywhere. Financial records stay (without personal details). Returns the id.
+    """
     with transaction.atomic():
         uid = user.pk
+        mail_outbox.forget(user.email)  # unsent mail holds personal details
         if user.profile_pic:
             user.profile_pic.delete(save=False)
         user.username = f'deleted_{uid}'
@@ -197,13 +236,20 @@ def delete_account(request):
         user.phone_number = None
         user.profile_pic = None
         user.is_active = False
+        user.is_staff = False
+        user.is_superuser = False
         user.set_unusable_password()
         user.save()
+        wallet = Wallet.objects.filter(user=user).first()
+        if wallet and wallet.upi_scanner:
+            wallet.upi_scanner.delete(save=False)  # the QR image itself, not only the reference to it
         Wallet.objects.filter(user=user).update(upi_id=None, upi_scanner=None)
+        invalidate_user(uid)  # .update() skips signals - drop the cached profile (it holds the UPI ID) ourselves
         LoginEvent.objects.filter(user=user).delete()
+        UserLocation.objects.filter(user=user).delete()
         _logout_everywhere(user)
-    logger.info('User %s deleted their account', uid)
-    return Response({'success': True, 'message': 'Your account has been deleted.'})
+    return uid
+
 
 
 @api_view(['GET'])
@@ -211,41 +257,137 @@ def delete_account(request):
 def winners_day(request):
     """
     GET /api/winners/day/?date=YYYY-MM-DD
-    The day's result as the admin Daily results screen shows it: real players
-    (prize credited) and - if SHOW_GENERATED_WINNERS is on - generated entries,
-    each labelled with `kind` so the app can mark them "Generated · not a real player".
+
+    Returns:
+    1. Genuine winners first.
+    2. Generated winners after genuine winners.
+    3. Combined prize amount in paid_to_players.
+    4. Separate genuine and generated prize totals.
+
+    Generated winners are displayed but never receive actual wallet credits.
     """
+
     from datetime import datetime
+    from decimal import Decimal
+    from django.db.models import F
     from .models import FakeWinner
 
     date_str = request.GET.get('date')
+
     try:
-        day = datetime.strptime(date_str, '%Y-%m-%d').date() if date_str else timezone.localdate()
+        day = (
+            datetime.strptime(date_str, '%Y-%m-%d').date()
+            if date_str else timezone.localdate()
+        )
     except ValueError:
-        return Response({'error': 'Invalid date. Use YYYY-MM-DD.'}, status=400)
+        return Response(
+            {'error': 'Invalid date. Use YYYY-MM-DD.'},
+            status=400
+        )
 
     result = Result.objects.filter(date=day).first()
+
     if not result or result.status != 'announced':
-        return Response({'success': True, 'date': day.isoformat(), 'announced': False,
-                         'winning_number': None, 'prize_pool': None, 'winners': [], 'totals': None})
+        return Response({
+            'success': True,
+            'date': day.isoformat(),
+            'announced': False,
+            'winning_number': None,
+            'prize_pool': None,
+            'winners': [],
+            'totals': {
+                'real_winners': 0,
+                'paid_to_players': 0.00,
+                'generated_entries': 0,
+                'real_paid': 0.00,
+                'generated_paid': 0.00
+            }
+        })
 
-    winners, paid = [], 0.0
-    for w in Winner.objects.filter(result=result).select_related('user').order_by('-prize_amount', 'created_at'):
-        paid += float(w.prize_amount)
-        name = w.user.get_full_name() or w.user.username
-        winners.append({'key': f'real_{w.id}', 'kind': 'real', 'name': name, 'initials': name[:2].upper(),
-                        'prize_amount': float(w.prize_amount), 'credited': w.credited, 'is_you': w.user_id == request.user.id})
-    real_count = len(winners)
+    winners = []
+
+    # 1. Fetch genuine winners
+    real_winners = list(
+        Winner.objects.filter(result=result)
+        .select_related('user')
+        .order_by(
+            F('rank').asc(nulls_last=True),
+            '-prize_amount',
+            'created_at'
+        )
+    )
+
+    # 2. Count genuine winners
+    real_count = len(real_winners)
+
+    # 3. Fetch generated winners
+    fake_winners = []
+
     if conf('SHOW_GENERATED_WINNERS'):
-        for f in FakeWinner.objects.filter(result=result).order_by('rank'):
-            winners.append({'key': f'gen_{f.id}', 'kind': 'generated', 'name': f.name, 'initials': f.name[:2].upper(),
-                            'prize_amount': float(f.prize_amount), 'credited': False, 'is_you': False})
+        fake_winners = list(
+            FakeWinner.objects.filter(result=result)
+            .order_by('rank')
+        )
 
+    # 4. Calculate prize amounts
+    real_paid = sum(
+        (w.prize_amount for w in real_winners),
+        Decimal('0.00')
+    )
+
+    generated_paid = sum(
+        (f.prize_amount for f in fake_winners),
+        Decimal('0.00')
+    )
+
+    # Combined amount for display
+    paid = real_paid + generated_paid
+
+    # 5. Add genuine winners first
+    for w in real_winners:
+
+        name = w.user.get_full_name() or w.user.username
+
+        winners.append({
+            'key': f'real_{w.id}',
+            'kind': 'real',
+            'name': name,
+            'initials': name[:2].upper(),
+            'prize_amount': float(w.prize_amount),
+            'rank': w.rank,
+            'credited': w.credited,
+            'is_you': w.user_id == request.user.id
+        })
+
+    # 6. Add generated winners after genuine winners
+    for f in fake_winners:
+
+        winners.append({
+            'key': f'generated_{f.id}',
+            'kind': 'generated',
+            'name': f.name,
+            'initials': f.name[:2].upper(),
+            'prize_amount': float(f.prize_amount),
+            'rank': f.rank,
+            'credited': False,
+            'is_you': False
+        })
+
+    # 7. Return response
     return Response({
-        'success': True, 'date': day.isoformat(), 'announced': True,
-        'winning_number': result.winning_number, 'prize_pool': float(result.prize_pool),
-        'method': 'Random draw' if result.source == 'auto_random' else 'Set by admin',
+        'success': True,
+        'date': day.isoformat(),
+        'announced': True,
+        'winning_number': result.winning_number,
+        'prize_pool': float(result.prize_pool),
         'winners': winners,
-        'totals': {'real_winners': real_count, 'paid_to_players': round(paid, 2),
-                   'generated_entries': len(winners) - real_count},
+        'totals': {
+            # 'real_winners': real_count,
+            'paid_to_players': round(float(paid), 2),
+            'generated_entries': len(fake_winners),
+            # 'real_paid': round(float(real_paid), 2),
+            # 'generated_paid': round(float(generated_paid), 2)
+        }
     })
+
+

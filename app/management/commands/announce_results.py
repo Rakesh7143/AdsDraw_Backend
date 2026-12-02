@@ -11,6 +11,7 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
+from app import mail_outbox
 from app.draw_service import run_auto_announce
 from app.retention import maybe_run_retention
 
@@ -27,6 +28,10 @@ class Command(BaseCommand):
             close_old_connections()
             outcome = run_auto_announce()
             maybe_run_retention(background=False)  # daily history clean-up (no-op once done today)
+            if opts['loop']:
+                mail_outbox.maybe_retry()  # in the background: a slow mail server must not delay a draw
+            else:
+                mail_outbox.process_due()
             if outcome:
                 r = outcome.result
                 how = 'random draw'

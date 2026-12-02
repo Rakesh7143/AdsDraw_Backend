@@ -2,19 +2,21 @@
 Mini games, scores and coins.
 
 The app only reports what happened in a play; the SERVER decides every coin:
-* /start/  creates a session and a hidden "coin plan" (0-2 bonus tokens, mostly small).
+* /start/  creates a session and a hidden "coin plan" (0-2 small bonus tokens: 2-10 coins).
 * /finish/ checks the report against the plan and the clock, then awards
-    - pickup coins   : tokens from the plan the player actually collected (+5/+10/+20/+40/+50)
-    - goal reward    : winning the race / finishing the chase etc. Big reward (e.g. 30-50 for
-                       cricket) only at the player's highest stage and only
-                       GAME_GOAL_REWARDS_PER_DAY times per game per day; tiny (1-3) otherwise
-    - both are limited by GAME_DAILY_COIN_CAP per day
-    - play-time bonus: +GAME_PLAYTIME_BONUS_COINS once a day after GAME_PLAYTIME_BONUS_MINUTES of play
+    - win reward     : the FIRST win of the day (any game) pays GAME_FIRST_WIN_COINS (40), once.
+                       Every later win that day pays a random GAME_WIN_COINS_MIN..MAX (5-30).
+    - pickup coins   : small tokens from the plan the player actually collected
+    - play-time bonus: GAME_PLAYTIME_BONUS_COINS once a day after GAME_PLAYTIME_BONUS_MINUTES of play
+* EVERYTHING above is limited by a hidden daily limit per player, picked between
+  GAME_DAILY_COINS_MIN and GAME_DAILY_COINS_MAX (80-100) for each player and day. The app is
+  never told the limit or today's total - only whether coins are still open today.
 * /convert/ turns every full 1000 coins into Rs 10 in the money wallet.
 
-With the defaults a very active player earns about 60-110 coins a day, so Rs 10 takes
-roughly 10-20 days. Tune the GAME_* values in settings.py / .env.
+With the defaults a very active player earns 80-100 coins a day, so Rs 10 takes 10+ days.
 """
+import hashlib
+import hmac
 import logging
 import random
 from datetime import timedelta
@@ -40,19 +42,21 @@ MAX_STAGE = 30
 MIN_SESSION_SECONDS = 5
 MAX_SESSION_SECONDS = 20 * 60          # one play can't count for more than 20 minutes
 CLOCK_TOLERANCE = 8                    # seconds of slack between app and server clocks
-TOKEN_VALUES = ((5, 55), (10, 30), (20, 10), (40, 4), (50, 1))   # value, weight
-TOKEN_COUNT = ((0, 40), (1, 50), (2, 10))                        # tokens per play, weight
+TOKEN_VALUES = ((2, 40), (3, 30), (5, 20), (10, 10))   # value, weight - pickups are always small
+TOKEN_COUNT = ((0, 50), (1, 45), (2, 5))                # tokens per play, weight
+EARN_KINDS = ('pickup', 'goal', 'playtime')             # everything that counts toward the daily limit
+FIRST_WIN_NOTE = 'first'                                # CoinLedger.note of the once-a-day first-win reward
 
 # goal = the "big" achievement of one play. goal_min_s = fastest it can honestly be done.
 # max_rate = highest believable score per second (reports above it are clamped).
 GAMES = {
-    'dune-drift-derby': {'name': 'Dune Drift Derby', 'goal': 'Win the race (finish 1st)', 'goal_coins': (20, 40), 'goal_min_s': 50, 'max_rate': 60, 'maps': ['coral-coast', 'ember-canyon', 'midnight-bay']},
-    'throttle-trail':   {'name': 'Throttle Trail',   'goal': 'Reach the checkpoint distance',  'goal_coins': (10, 20), 'goal_min_s': 45, 'max_rate': 60},
-    'sixer-storm':      {'name': 'Sixer Storm',      'goal': 'Chase the target before time runs out', 'goal_coins': (30, 50), 'goal_min_s': 25, 'max_rate': 12},
-    'feather-glide':    {'name': 'Feather Glide',    'goal': 'Fly through all the gates',      'goal_coins': (10, 20), 'goal_min_s': 35, 'max_rate': 8},
-    'hoop-blitz':       {'name': 'Hoop Blitz',       'goal': 'Beat the target score in time',  'goal_coins': (10, 20), 'goal_min_s': 30, 'max_rate': 6},
-    'block-summit':     {'name': 'Block Summit',     'goal': 'Build the tower to the target height', 'goal_coins': (10, 20), 'goal_min_s': 25, 'max_rate': 12},
-    'star-sweep':       {'name': 'Star Sweep',       'goal': 'Clear every wave',               'goal_coins': (10, 20), 'goal_min_s': 45, 'max_rate': 80},
+    'dune-drift-derby': {'name': 'Dune Drift Derby', 'goal': 'Win the race (finish 1st)', 'goal_min_s': 50, 'max_rate': 60, 'maps': ['coral-coast', 'ember-canyon', 'midnight-bay']},
+    'throttle-trail':   {'name': 'Throttle Trail',   'goal': 'Reach the checkpoint distance',  'goal_min_s': 45, 'max_rate': 60},
+    'sixer-storm':      {'name': 'Sixer Storm',      'goal': 'Chase the target before time runs out', 'goal_min_s': 25, 'max_rate': 12},
+    'feather-glide':    {'name': 'Feather Glide',    'goal': 'Fly through all the gates',      'goal_min_s': 35, 'max_rate': 8},
+    'hoop-blitz':       {'name': 'Hoop Blitz',       'goal': 'Beat the target score in time',  'goal_min_s': 30, 'max_rate': 6},
+    'block-summit':     {'name': 'Block Summit',     'goal': 'Build the tower to the target height', 'goal_min_s': 25, 'max_rate': 12},
+    'star-sweep':       {'name': 'Star Sweep',       'goal': 'Clear every wave',               'goal_min_s': 45, 'max_rate': 80},
 }
 
 
@@ -66,23 +70,46 @@ def _wallet(user, lock=False):
     return qs.get(user=user)
 
 
+def daily_limit(user_id, today):
+    """This player's hidden coin limit for `today`, between GAME_DAILY_COINS_MIN and MAX.
+
+    Derived from SECRET_KEY + user + date: stable all day (no DB row needed), different per player
+    and day, and impossible for a player to predict.
+    """
+    lo, hi = conf('GAME_DAILY_COINS_MIN'), conf('GAME_DAILY_COINS_MAX')
+    lo, hi = min(lo, hi), max(lo, hi)
+    msg = f'game-limit:{user_id}:{today.isoformat()}'.encode()
+    digest = hmac.new(settings.SECRET_KEY.encode(), msg, hashlib.sha256).digest()
+    return lo + int.from_bytes(digest[:4], 'big') % (hi - lo + 1)
+
+
 def _today_stats(user, today=None):
+    """Full picture for the server and the ADMIN screens. Never send this to the player."""
     today = today or timezone.localdate()
     ledger = CoinLedger.objects.filter(user=user, date=today)
-    earned = ledger.filter(kind__in=('pickup', 'goal')).aggregate(t=Sum('amount'))['t'] or 0
+    earned = ledger.filter(kind__in=EARN_KINDS).aggregate(t=Sum('amount'))['t'] or 0
     seconds = GameSession.objects.filter(user=user, play_date=today, status='finished').aggregate(t=Sum('duration'))['t'] or 0
+    limit = daily_limit(user.pk, today)
     return {
         'earned': earned,
-        'cap': conf('GAME_DAILY_COIN_CAP'),
+        'limit': limit,
+        'room': max(0, limit - earned),
         'seconds_played': seconds,
+        'first_win_claimed': ledger.filter(kind='goal', note=FIRST_WIN_NOTE).exists(),
         'bonus_minutes': conf('GAME_PLAYTIME_BONUS_MINUTES'),
         'bonus_coins': conf('GAME_PLAYTIME_BONUS_COINS'),
         'bonus_claimed': ledger.filter(kind='playtime').exists(),
     }
 
 
-def _goal_rewards_today(user, game, today):
-    return CoinLedger.objects.filter(user=user, game=game, kind='goal', date=today, note='big').count()
+def _public_today(stats):
+    """What the player may see: no limit, no daily total - only whether coins are still open."""
+    open_ = stats['room'] > 0
+    return {
+        'coins_open': open_,
+        'first_win_open': open_ and not stats['first_win_claimed'],
+        'seconds_played': stats['seconds_played'],
+    }
 
 
 def _wallet_payload(w):
@@ -106,9 +133,6 @@ def games_home(request):
     user = request.user
     today = timezone.localdate()
     progress = {p.game: p for p in GameProgress.objects.filter(user=user)}
-    big_today = {}
-    for row in CoinLedger.objects.filter(user=user, kind='goal', date=today, note='big').values('game'):
-        big_today[row['game']] = big_today.get(row['game'], 0) + 1
 
     games = []
     for slug, g in GAMES.items():
@@ -117,8 +141,6 @@ def games_home(request):
             'slug': slug,
             'name': g['name'],
             'goal': g['goal'],
-            'goal_coins': list(g['goal_coins']),
-            'goal_reward_left_today': max(0, conf('GAME_GOAL_REWARDS_PER_DAY') - big_today.get(slug, 0)),
             'maps': g.get('maps', []),
             'best_score': p.best_score if p else 0,
             'last_score': p.last_score if p else 0,
@@ -137,7 +159,7 @@ def games_home(request):
     return Response({
         'games': games,
         'wallet': _wallet_payload(_wallet(user)),
-        'today': _today_stats(user, today),
+        'today': _public_today(_today_stats(user, today)),
         'recent': recent,
     })
 
@@ -268,19 +290,16 @@ def game_start(request, slug):
             progress.stage = 1
             progress.save(update_fields=['stage'])
         stats = _today_stats(user, today)
-        plan = _coin_plan(stats['cap'] - stats['earned'])
+        plan = _coin_plan(stats['room'])
         session = GameSession.objects.create(user=user, game=slug, stage=progress.stage, plan=plan, play_date=today)
 
-    big_left = max(0, conf('GAME_GOAL_REWARDS_PER_DAY') - _goal_rewards_today(user, slug, today))
-    if session.stage < progress.best_stage:
-        big_left = 0  # full reward only at your highest stage
     return Response({
         'session': str(session.id),
         'stage': session.stage,
         'best_score': progress.best_score,
         'plan': plan,
         'goal': game['goal'],
-        'goal_coins': list(game['goal_coins']) if big_left else [1, 3],
+        'today': _public_today(stats),
     })
 
 
@@ -305,6 +324,9 @@ def game_finish(request, session_id):
             return Response({'error': 'Unknown play session'}, status=status.HTTP_404_NOT_FOUND)
         if session.status != 'open':
             return Response({'error': 'This play was already submitted'}, status=status.HTTP_409_CONFLICT)
+        # Lock the player's coin wallet BEFORE reading today's totals: every award for this player
+        # is serialised, so parallel requests can't both see the same room under the daily limit.
+        wallet = _wallet(user, lock=True)
 
         game = GAMES[session.game]
         elapsed = int((now - session.started_at).total_seconds())
@@ -322,23 +344,23 @@ def game_finish(request, session_id):
             if t and valid and t['at'] <= duration + CLOCK_TOLERANCE:
                 pickup += t['value']
 
-        # 2) goal reward: big only at the player's highest stage (replaying easy stages
-        #    can't farm it) and only a few times a day per game
         progress, _ = GameProgress.objects.select_for_update().get_or_create(user=user, game=session.game)
-        goal_coins, goal_note = 0, ''
-        if goal_met:
-            frontier = session.stage >= progress.best_stage
-            if frontier and _goal_rewards_today(user, session.game, today) < conf('GAME_GOAL_REWARDS_PER_DAY'):
-                goal_coins, goal_note = random.randint(*game['goal_coins']), 'big'
-            else:
-                goal_coins, goal_note = random.randint(1, 3), 'small'
-
-        # 3) daily cap
         stats = _today_stats(user, today)
-        room = max(0, stats['cap'] - stats['earned'])
-        pickup = min(pickup, room)
-        goal_coins = min(goal_coins, room - pickup)
-        capped = room - pickup - goal_coins <= 0
+        room = stats['room']
+
+        # 2) win reward: the first win of the day pays the big one (once), later wins a small random amount
+        goal_coins, goal_note = 0, ''
+        if goal_met and room > 0:
+            if not stats['first_win_claimed']:
+                goal_coins, goal_note = conf('GAME_FIRST_WIN_COINS'), FIRST_WIN_NOTE
+            else:
+                lo, hi = conf('GAME_WIN_COINS_MIN'), conf('GAME_WIN_COINS_MAX')
+                goal_coins, goal_note = random.randint(min(lo, hi), max(lo, hi)), 'win'
+
+        # 3) hidden daily limit: wins first, then pickups, then the play-time bonus
+        goal_coins = min(goal_coins, room)
+        pickup = min(pickup, room - goal_coins)
+        room -= goal_coins + pickup
 
         session.status = 'finished'
         session.finished_at = now
@@ -354,15 +376,18 @@ def game_finish(request, session_id):
         if goal_coins:
             CoinLedger.objects.create(user=user, amount=goal_coins, kind='goal', game=session.game, session=session, note=goal_note, date=today)
 
-        # 4) play-time bonus, once a day
+        # 4) play-time bonus, once a day - also inside the daily limit
         bonus = 0
-        if not stats['bonus_claimed'] and stats['seconds_played'] + duration >= conf('GAME_PLAYTIME_BONUS_MINUTES') * 60:
-            bonus = conf('GAME_PLAYTIME_BONUS_COINS')
-            CoinLedger.objects.create(user=user, amount=bonus, kind='playtime', session=session, date=today,
-                                      note=f'{conf('GAME_PLAYTIME_BONUS_MINUTES')} min of play')
+        played = stats['seconds_played'] + duration
+        if room > 0 and not stats['bonus_claimed'] and played >= conf('GAME_PLAYTIME_BONUS_MINUTES') * 60:
+            bonus = min(conf('GAME_PLAYTIME_BONUS_COINS'), room)
+            if bonus:
+                minutes = conf('GAME_PLAYTIME_BONUS_MINUTES')
+                CoinLedger.objects.create(user=user, amount=bonus, kind='playtime', session=session, date=today,
+                                          note=f'{minutes} min of play')
+                room -= bonus
 
         total = pickup + goal_coins + bonus
-        wallet = _wallet(user, lock=True)
         if total:
             wallet.coins += total
             wallet.lifetime_coins += total
@@ -383,14 +408,15 @@ def game_finish(request, session_id):
 
     return Response({
         'coins': {'pickup': pickup, 'goal': goal_coins, 'bonus': bonus, 'total': total},
-        'daily_cap_reached': capped,
+        'first_win': goal_note == FIRST_WIN_NOTE and goal_coins > 0,
+        'daily_cap_reached': room <= 0,  # yes/no only; the limit itself is never sent
         'score': score,
         'best_score': progress.best_score,
         'new_best': new_best,
         'goal_met': goal_met,
         'stage': progress.stage,
         'wallet': _wallet_payload(wallet),
-        'today': _today_stats(user, today),
+        'today': _public_today(_today_stats(user, today)),
     })
 
 

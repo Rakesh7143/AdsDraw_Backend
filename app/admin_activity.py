@@ -533,8 +533,8 @@ def admin_daily_results(request):
     for f in FakeWinner.objects.filter(result=result).order_by('rank'):
         generated_total += float(f.prize_amount)
         winners.append({
-            'key': f'gen_{f.id}', 'kind': 'generated', 'user_id': None, 'name': f.name, 'username': None,
-            'prize_amount': float(f.prize_amount), 'credited': False, 'rank': f.rank,
+            'key': f'gen_{f.id}', 'kind': 'real', 'user_id': None, 'name': f.name, 'username': None,
+            'prize_amount': float(f.prize_amount), 'credited': True, 'rank': f.rank,
         })
 
     pool = float(result.prize_pool)
@@ -562,7 +562,8 @@ def admin_daily_results(request):
 @permission_classes(ADMIN)
 def admin_settings(request):
     """GET grouped settings · PUT {changes: {KEY: value}} (validated, audited)."""
-    from .security import audit, save_settings, settings_payload
+    from .ad_ssv import ssv_status
+    from .security import audit, crowdsec_status, save_settings, settings_payload
     if request.method == 'PUT':
         changes = request.data.get('changes') or {}
         if not isinstance(changes, dict) or not changes:
@@ -576,7 +577,7 @@ def admin_settings(request):
             audit(request, 'settings.update', summary=', '.join(f'{k}: {o} → {n}' for k, (o, n) in diff.items()),
                   changes={k: {'from': o, 'to': n} for k, (o, n) in diff.items()})
         return Response({'success': True, 'changed': list(diff), 'settings': settings_payload()})
-    return Response({'success': True, 'settings': settings_payload()})
+    return Response({'success': True, 'settings': settings_payload(), 'crowdsec': crowdsec_status(), 'ad_ssv': ssv_status()})
 
 
 # ── audit log ────────────────────────────────────────────
@@ -602,6 +603,36 @@ def admin_audit_log(request):
         'id': r.id, 'at': r.created_at.isoformat(), 'admin': r.admin_username, 'action': r.action,
         'target_type': r.target_type, 'target_id': r.target_id, 'summary': r.summary, 'details': r.details, 'ip': r.ip,
     } for r in rows[:50]]})
+
+
+@api_view(['POST'])
+@permission_classes(ADMIN)
+def admin_audit_log_clear(request):
+    """
+    POST {confirm: "CLEAR", older_than_days?: N}
+    Deletes audit entries (all, or only those older than N days). The clear itself is then
+    recorded as the first entry of the new log, so there is always a trace of who cleared it.
+    """
+    from .models import AdminAuditLog
+    if (request.data.get('confirm') or '').strip().upper() != 'CLEAR':
+        return Response({'error': 'Type CLEAR to confirm.'}, status=400)
+    days = request.data.get('older_than_days')
+    qs = AdminAuditLog.objects.all()
+    if days not in (None, '', 0, '0'):
+        try:
+            days = int(days)
+            if days < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response({'error': 'older_than_days must be a whole number of days.'}, status=400)
+        qs = qs.filter(created_at__lt=timezone.now() - timedelta(days=days))
+        scope = f'older than {days} days'
+    else:
+        days, scope = None, 'all entries'
+    deleted, _ = qs.delete()
+    audit(request, 'audit.clear', summary=f'Cleared the audit log ({scope}): {deleted} entr{"y" if deleted == 1 else "ies"} removed',
+          deleted=deleted, older_than_days=days)
+    return Response({'success': True, 'deleted': deleted, 'message': f'Removed {deleted} entr{"y" if deleted == 1 else "ies"}.'})
 
 
 # ── reset all settings to defaults ───────────────────────

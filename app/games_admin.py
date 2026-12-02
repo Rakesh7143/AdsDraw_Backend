@@ -132,7 +132,10 @@ def admin_games_overview(request):
         },
         'rules': {
             'coins_per_block': settings.GAME_COINS_PER_BLOCK, 'rupees_per_block': float(settings.GAME_RUPEES_PER_BLOCK),
-            'daily_cap': conf('GAME_DAILY_COIN_CAP'), 'playtime_bonus_minutes': conf('GAME_PLAYTIME_BONUS_MINUTES'),
+            'daily_min': conf('GAME_DAILY_COINS_MIN'), 'daily_max': conf('GAME_DAILY_COINS_MAX'),
+            'first_win_coins': conf('GAME_FIRST_WIN_COINS'),
+            'win_coins': [conf('GAME_WIN_COINS_MIN'), conf('GAME_WIN_COINS_MAX')],
+            'playtime_bonus_minutes': conf('GAME_PLAYTIME_BONUS_MINUTES'),
             'playtime_bonus_coins': conf('GAME_PLAYTIME_BONUS_COINS'),
         },
         'games': games,

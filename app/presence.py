@@ -42,8 +42,10 @@ PING_EVENTS = ('open', 'heartbeat', 'background')
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def presence_ping(request):
+    from .mail_outbox import maybe_retry
     from .retention import maybe_run_retention
     maybe_run_retention()  # once a day, in the background
+    maybe_retry()  # emails that could not be sent, at most once a minute, in the background
     event = request.data.get('event') if isinstance(request.data, dict) else None
     if event not in PING_EVENTS:
         event = 'heartbeat'
@@ -67,6 +69,10 @@ def presence_ping(request):
                 qs.update(last_seen=now, left_at=None, device=device)
         elif event == 'background':
             AppVisit.objects.filter(pk=visit.pk).update(left_at=now)
+        if event == 'open':  # refresh the rough (IP) location; cheap no-op when recent
+            from .geo import update_ip_location
+            from .security import client_ip
+            update_ip_location(request.user, client_ip(request))
     except Exception:  # presence must never break the app
         logger.exception('presence ping failed for user %s', request.user.pk)
         return Response({'ok': False})

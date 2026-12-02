@@ -1,7 +1,7 @@
 """
 Rate limiting.
 
-* Scoped throttles (login, register, otp, ...) are attached to individual views.
+* Fixed-scope throttles (login, register, otp, ...) are attached to individual views.
 * EndpointRateThrottle applies per-action limits to every other sensitive endpoint
   from ONE table (ENDPOINT_RULES), keyed by URL name + HTTP method, so limits are
   easy to audit and change.
@@ -10,26 +10,38 @@ Clients are identified by user id when logged in, otherwise by IP (DRF honours
 REST_FRAMEWORK['NUM_PROXIES'] so the real client IP is used behind nginx).
 """
 from django.core.cache import cache
-from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 
 
-class LoginRateThrottle(ScopedRateThrottle):
+class FixedScopeThrottle(SimpleRateThrottle):
+    """
+    One limit per client for the scope named on the class. (Not DRF's ScopedRateThrottle: that one
+    takes its scope from `view.throttle_scope`, and does nothing on function views that lack it.)
+    """
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, 'user', None)
+        ident = user.pk if user and user.is_authenticated else self.get_ident(request)
+        return self.cache_format % {'scope': self.scope, 'ident': ident}
+
+
+class LoginRateThrottle(FixedScopeThrottle):
     scope = 'login'
 
 
-class RegisterRateThrottle(ScopedRateThrottle):
+class RegisterRateThrottle(FixedScopeThrottle):
     scope = 'register'
 
 
-class OTPRateThrottle(ScopedRateThrottle):
+class OTPRateThrottle(FixedScopeThrottle):
     scope = 'otp'
 
 
-class PasswordResetRateThrottle(ScopedRateThrottle):
+class PasswordResetRateThrottle(FixedScopeThrottle):
     scope = 'password_reset'
 
 
-class SupportRateThrottle(ScopedRateThrottle):
+class SupportRateThrottle(FixedScopeThrottle):
     scope = 'support'
 
 
@@ -63,6 +75,7 @@ ENDPOINT_RULES = {
     'admin_create_user': ('admin_sensitive', WRITE),
     'admin_set_password': ('admin_sensitive', WRITE),
     'admin_reset_link': ('admin_sensitive', WRITE),
+    'admin_delete_own_account': ('admin_sensitive', WRITE),
     'admin_clear_user_data': ('admin_sensitive', WRITE),
     'admin_cleanup': ('admin_sensitive', WRITE),
 }
@@ -94,17 +107,21 @@ class EndpointRateThrottle(SimpleRateThrottle):
 
 
 # ── account lockout (independent of IP) ─────────────────
-LOCKOUT_ATTEMPTS = 5
-LOCKOUT_SECONDS = 15 * 60
 
 
 def _lock_key(identifier):
     return f'login_fail:{(identifier or "").strip().lower()}'
 
 
+def _lock_conf():
+    from .security import conf
+    return conf('LOGIN_LOCKOUT_ENABLED'), conf('LOGIN_LOCKOUT_ATTEMPTS'), conf('LOGIN_LOCKOUT_MINUTES') * 60
+
+
 def is_locked_out(identifier):
     try:
-        return (cache.get(_lock_key(identifier)) or 0) >= LOCKOUT_ATTEMPTS
+        enabled, attempts, _ = _lock_conf()
+        return enabled and (cache.get(_lock_key(identifier)) or 0) >= attempts
     except Exception:
         return False
 
@@ -112,7 +129,7 @@ def is_locked_out(identifier):
 def register_failed_login(identifier):
     key = _lock_key(identifier)
     try:
-        if not cache.add(key, 1, LOCKOUT_SECONDS):
+        if not cache.add(key, 1, _lock_conf()[2]):
             cache.incr(key)
     except Exception:
         pass

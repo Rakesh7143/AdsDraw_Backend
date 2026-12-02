@@ -3,7 +3,7 @@ Admin: download picked numbers as an Excel workbook (.xlsx) for a date range.
 
 The app cannot attach a JWT to a browser download, so it is two steps:
 1. POST /api/admin/picks/export-link/   {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}   (admin, JWT)
-   -> {"url": ".../api/admin/picks/export/?token=...", "expires_in": 300}
+   -> {"url": ".../api/admin/picks/export/?token=...", "expires_in": 120}
 2. GET  /api/admin/picks/export/?token=...   (no JWT; the signed token is the permission)
    -> picks_<from>_to_<to>.xlsx
 
@@ -35,12 +35,13 @@ from rest_framework.response import Response
 from .admin_users import ADMIN
 from .models import PickedNumber, Result
 from .security import audit
+from .xlsx_safe import xl_row
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
 
 SALT = 'admin-picks-export'
-LINK_MAX_AGE = 300           # seconds the download link stays valid
+LINK_MAX_AGE = 120           # seconds the download link stays valid
 MAX_RANGE_DAYS = 366
 
 
@@ -128,11 +129,11 @@ def build_workbook(start, end):
         else:
             outcome = 'Pending'
         local = timezone.localtime(p.submitted_at, tz) if p.submitted_at else None
-        ws.append([
+        ws.append(xl_row([
             p.watch_date, local.strftime('%H:%M:%S') if local else '', u.pk, u.username or '', _name(u), u.email or '',
             getattr(u, 'phone_number', '') or '', p.picked_number, r.winning_number if announced else None, outcome,
             float(p.prize_amount or 0),
-        ])
+        ]))
         row = ws.max_row
         ws.cell(row=row, column=1).number_format = 'DD-MMM-YYYY'
         ws.cell(row=row, column=11).number_format = RUPEE
@@ -160,8 +161,8 @@ def build_workbook(start, end):
     for s in sorted(per_user.values(), key=lambda x: (-x['won'], -x['prize'], -x['picks'])):
         u = s['u']
         decided = s['won'] + s['lost']
-        ws.append([u.pk, u.username or '', _name(u), u.email or '', getattr(u, 'phone_number', '') or '', len(s['days']),
-                   s['picks'], s['won'], s['lost'], s['pending'], (s['won'] / decided) if decided else None, float(s['prize'])])
+        ws.append(xl_row([u.pk, u.username or '', _name(u), u.email or '', getattr(u, 'phone_number', '') or '', len(s['days']),
+                          s['picks'], s['won'], s['lost'], s['pending'], (s['won'] / decided) if decided else None, float(s['prize'])]))
         ws.cell(row=ws.max_row, column=11).number_format = '0.0%'
         ws.cell(row=ws.max_row, column=12).number_format = RUPEE
     finish(ws, 12)
@@ -174,8 +175,8 @@ def build_workbook(start, end):
         r = results.get(d)
         announced = bool(r and r.status == 'announced' and r.winning_number is not None)
         users = n['users']
-        ws.append([d, num, len(users), ', '.join(x.username or f'#{x.pk}' for x in users), ', '.join(_name(x) for x in users),
-                   r.winning_number if announced else None, n['outcome'], float(n['prize'] / len(users)) if users else 0])
+        ws.append(xl_row([d, num, len(users), ', '.join(x.username or f'#{x.pk}' for x in users), ', '.join(_name(x) for x in users),
+                          r.winning_number if announced else None, n['outcome'], float(n['prize'] / len(users)) if users else 0]))
         row = ws.max_row
         ws.cell(row=row, column=1).number_format = 'DD-MMM-YYYY'
         ws.cell(row=row, column=8).number_format = RUPEE

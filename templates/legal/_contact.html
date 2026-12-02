@@ -1,0 +1,6 @@
+<div class="contact">
+  <div class="c"><small>Email</small><div><a href="mailto:{{ info.support_email }}">{{ info.support_email }}</a></div></div>
+  <div class="c"><small>Grievance Officer</small><div>{{ info.grievance_officer }}</div><a href="mailto:{{ info.support_email }}?subject=Grievance">{{ info.support_email }}</a></div>
+  <div class="c"><small>Operated by</small><div>{{ info.company }}</div>{% if info.address %}<span>{{ info.address }}</span>{% endif %}</div>
+  <div class="c"><small>Website</small><div><a href="{{ info.website }}">{{ info.website }}</a></div>{% if info.support_hours %}<span>{{ info.support_hours }}</span>{% endif %}</div>
+</div>

@@ -59,7 +59,7 @@ def payout_risk(w):
 
     # same UPI on other accounts
     wallet = Wallet.objects.filter(user=user).first()
-    upi = (wallet.upi_id or '').strip().lower() if wallet else ''
+    upi = (w.payment_details or (wallet.upi_id if wallet else '') or '').strip().lower()  # where the money would go
     if upi:
         others = list(User.objects.filter(wallet__upi_id__iexact=upi).exclude(pk=user.pk)[:10])
         if others:

@@ -16,6 +16,15 @@ from decimal import Decimal
 
 from dotenv import load_dotenv
 
+# Verify outgoing HTTPS (Google sign-in keys, AdMob SSV keys, update_geoip...) against the operating
+# system's certificate store instead of Python's bundled list. Certificates are still fully checked;
+# this only fixes machines where an antivirus/proxy certificate lives in the Windows store.
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -59,10 +68,14 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'corsheaders',
     'rest_framework_simplejwt.token_blacklist',
+    'axes',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'app.errors.ApiErrorMiddleware',
+    'app.security.AdminIPAllowlistMiddleware',
+    'app.security.AttackProtectionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -71,6 +84,14 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'app.security.MaintenanceMiddleware',
+    # Must be last: turns an axes lock-out into the 429 response.
+    'axes.middleware.AxesMiddleware',
+]
+
+AUTHENTICATION_BACKENDS = [
+    # Checks the lock-out first, then the normal username/password check.
+    'axes.backends.AxesStandaloneBackend',
+    'django.contrib.auth.backends.ModelBackend',
 ]
 
 ROOT_URLCONF = 'project.urls'
@@ -152,11 +173,16 @@ SIMPLE_JWT = {
 }
 
 REST_FRAMEWORK = {
+    # Safety net: an endpoint that forgets @permission_classes requires login instead of being public.
+    'DEFAULT_PERMISSION_CLASSES': ('rest_framework.permissions.IsAuthenticated',),
+    # Crashes (database, queue, bugs) become a professional message; details go to the log only.
+    'EXCEPTION_HANDLER': 'app.errors.api_exception_handler',
     'DEFAULT_AUTHENTICATION_CLASSES': (
         # API is JWT-only. SessionAuthentication made DRF demand a CSRF token
         # whenever the mobile app sent back a session cookie (-> 403 on login).
         # The Django admin keeps its own session login.
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # (SessionJWTAuthentication also refuses access tokens of a signed-out session.)
+        'app.auth_tokens.SessionJWTAuthentication',
     ),
     # Global caps + per-endpoint limits (see app/throttles.py ENDPOINT_RULES).
     'DEFAULT_THROTTLE_CLASSES': [
@@ -168,11 +194,12 @@ REST_FRAMEWORK = {
         # global
         'anon': os.getenv('THROTTLE_ANON', '60/min'),
         'user': os.getenv('THROTTLE_USER', '300/min'),
-        # auth (attached to the views)
-        'login': '7/min',
-        'register': '5/min',
-        'otp': '4/min',
-        'password_reset': '4/min',
+        # auth (attached to the views). Per IP, and many mobile users share one carrier IP, so these
+        # are not tiny: each account is protected by its own login lock-out and code limits.
+        'login': '20/min',
+        'register': '10/min',
+        'otp': '15/min',
+        'password_reset': '15/min',
         'support': '5/hour',
         # per-endpoint (EndpointRateThrottle)
         'token_refresh': '30/min',
@@ -193,8 +220,9 @@ REST_FRAMEWORK = {
         'admin_write': '120/min',
         'admin_sensitive': '60/hour',
     },
-    # Behind nginx set NUM_PROXIES=1 so the real client IP (X-Forwarded-For) is used.
-    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '0')) or None,
+    # Behind nginx set NUM_PROXIES=1 so the real client IP (X-Forwarded-For) is used. 0 = ignore that
+    # header. Never None: DRF would then trust the whole header, so a client could pick its own identity.
+    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '0') or 0),
 }
 
 
@@ -209,6 +237,12 @@ if REDIS_URL:
             "LOCATION": REDIS_URL,
             "OPTIONS": {
                 "CLIENT_CLASS": "django_redis.client.DefaultClient",
+                # A slow/hung Redis must not hang requests: fail fast, then reads fall back to the DB.
+                "SOCKET_CONNECT_TIMEOUT": 2,
+                "SOCKET_TIMEOUT": 2,
+                "CONNECTION_POOL_KWARGS": {"max_connections": 50, "retry_on_timeout": True, "health_check_interval": 30},
+                # Deliberately NOT "IGNORE_EXCEPTIONS": rate limits, login lockouts and ad-reward
+                # claim counters also live in Redis and must fail closed, not silently switch off.
             },
             "KEY_PREFIX": "ADDRAW",
         }
@@ -281,7 +315,7 @@ REFERRAL_FIRST_WITHDRAWAL_BONUS = Decimal('500.00')
 REFERRAL_LINK_WINDOW_HOURS = 24
 
 # Game rules
-DEFAULT_PRIZE_POOL = Decimal('150.00')
+DEFAULT_PRIZE_POOL = Decimal('1500.00')
 DAILY_AD_LIMIT = 2                  # ads required before the normal daily pick
 ADS_PER_EXTRA_CHANCE = 2            # ads required to unlock each spin-wheel extra pick
 MIN_SECONDS_BETWEEN_ADS = 30        # server-side guard against scripted ad "watches"
@@ -300,10 +334,14 @@ MIN_WITHDRAWAL_AMOUNT = Decimal('300.00')
 # Mini games & coins (app/games.py). The server decides every coin; the app only reports play.
 GAME_COINS_PER_BLOCK = 1000                       # coins needed for one conversion
 GAME_RUPEES_PER_BLOCK = Decimal('10.00')          # 1000 coins = Rs 10 into the wallet
-GAME_DAILY_COIN_CAP = int(os.getenv('GAME_DAILY_COIN_CAP', 60))        # max gameplay coins per user per day
-GAME_GOAL_REWARDS_PER_DAY = int(os.getenv('GAME_GOAL_REWARDS_PER_DAY', 1))  # big "goal" rewards per game per day
+# Each player gets a hidden daily limit between MIN and MAX; wins, pickups and the bonus all count toward it.
+GAME_DAILY_COINS_MIN = int(os.getenv('GAME_DAILY_COINS_MIN', 80))
+GAME_DAILY_COINS_MAX = int(os.getenv('GAME_DAILY_COINS_MAX', 100))
+GAME_FIRST_WIN_COINS = int(os.getenv('GAME_FIRST_WIN_COINS', 40))   # first win of the day, once
+GAME_WIN_COINS_MIN = int(os.getenv('GAME_WIN_COINS_MIN', 5))        # every later win: random MIN..MAX
+GAME_WIN_COINS_MAX = int(os.getenv('GAME_WIN_COINS_MAX', 30))
 GAME_PLAYTIME_BONUS_MINUTES = int(os.getenv('GAME_PLAYTIME_BONUS_MINUTES', 60))
-GAME_PLAYTIME_BONUS_COINS = int(os.getenv('GAME_PLAYTIME_BONUS_COINS', 50))  # once per day, on top of the cap
+GAME_PLAYTIME_BONUS_COINS = int(os.getenv('GAME_PLAYTIME_BONUS_COINS', 10))  # once a day, inside the daily limit
 
 # Registration / anti-abuse
 # Old one-step /api/auth/register/ endpoint skips email OTP. Keep disabled unless a client still needs it.
@@ -316,6 +354,10 @@ DEVICE_REGISTRATION_COOLDOWN_HOURS = 24
 # Must include the "Web application" client ID the app passes to GoogleSignin.configure().
 GOOGLE_CLIENT_IDS = env_list('GOOGLE_CLIENT_IDS')
 
+# AdMob rewarded ad units whose server-side confirmations we accept (the number after the "/").
+# Google signs confirmations for every AdMob publisher, so other units must not count.
+ADMOB_SSV_AD_UNITS = env_list('ADMOB_SSV_AD_UNITS', '7999410522')
+
 # Admin-generated password reset links expire after 24 hours
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
 
@@ -327,8 +369,21 @@ EMAIL_USE_TLS = env_bool('EMAIL_USE_TLS', True)
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')  # Use app password, not regular password
 
-# Default from email
+# Default from email: shown to users as "Roz Pick <address>"
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER)
+if DEFAULT_FROM_EMAIL and '<' not in DEFAULT_FROM_EMAIL:
+    DEFAULT_FROM_EMAIL = f'Roz Pick <{DEFAULT_FROM_EMAIL}>'
+
+# Never let a slow mail server hold up a request (seconds)
+EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '10'))
+# Send app emails (app/mailer.py) in a background thread after the database commit
+EMAIL_ASYNC = env_bool('EMAIL_ASYNC', True)
+
+# IP -> city/state/country for the admin user profile (MaxMind GeoLite2, free account).
+# Download/refresh the database with:  python manage.py update_geoip
+GEOIP_DB_PATH = os.getenv('GEOIP_DB_PATH', str(BASE_DIR / 'geoip' / 'GeoLite2-City.mmdb'))
+MAXMIND_ACCOUNT_ID = os.getenv('MAXMIND_ACCOUNT_ID', '')
+MAXMIND_LICENSE_KEY = os.getenv('MAXMIND_LICENSE_KEY', '')
 
 # Addresses that receive support requests
 SUPPORT_EMAILS = env_list('SUPPORT_EMAILS')
@@ -364,3 +419,42 @@ if not DEBUG:
 
 # Django admin site lives at a non-default path in production (set ADMIN_URL in .env)
 ADMIN_URL = os.getenv('ADMIN_URL', 'admin/').strip('/') + '/'
+
+# ── Admin IP allow-lists (app/security.py AdminIPAllowlistMiddleware) ─────
+# Comma-separated IPs or ranges (CIDR, e.g. 203.0.113.7,198.51.100.0/24). Empty = no IP limit.
+#   ADMIN_SITE_ALLOWED_IPS -> the Django admin website at ADMIN_URL (other IPs get 404)
+#   ADMIN_API_ALLOWED_IPS  -> /api/admin/... used by the in-app admin console (other IPs get 403).
+#                             Mobile data changes IP often - only set this if admins use fixed IPs (office Wi-Fi / VPN).
+ADMIN_SITE_ALLOWED_IPS = env_list('ADMIN_SITE_ALLOWED_IPS')
+ADMIN_API_ALLOWED_IPS = env_list('ADMIN_API_ALLOWED_IPS')
+
+# ── django-axes: lock an account after repeated wrong passwords ───────────
+# Covers the app login (/api/auth/login/) and the Django admin website. Attempts are
+# counted per account (not per IP), so many users sharing one mobile-network IP are
+# never locked out together. Locked accounts show under "Axes" in the Django admin,
+# and `python manage.py axes_reset_username <name>` unlocks one early.
+# On/off, attempts and minutes are edited by admins in Admin › Settings › Attack protection;
+# the env values below are only the starting defaults.
+LOGIN_LOCKOUT_ATTEMPTS = int(os.getenv('AXES_FAILURE_LIMIT', '5'))
+LOGIN_LOCKOUT_MINUTES = int(os.getenv('AXES_COOLOFF_MINUTES', '15'))
+AXES_ENABLED = env_bool('AXES_ENABLED', True)  # master switch for the whole package (env only)
+AXES_FAILURE_LIMIT = 'app.security.axes_failure_limit'
+AXES_COOLOFF_TIME = 'app.security.axes_cooloff'
+AXES_WHITELIST_CALLABLE = 'app.security.axes_never_lock'
+AXES_LOCKOUT_PARAMETERS = ['username']
+AXES_RESET_ON_SUCCESS = True
+AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False  # retrying while locked doesn't extend the lock
+AXES_DISABLE_ACCESS_LOG = True  # successful logins are already kept in LoginEvent
+AXES_CLIENT_IP_CALLABLE = 'app.security.client_ip'
+AXES_LOCKOUT_CALLABLE = 'app.security.axes_lockout_response'
+AXES_ENABLE_RETRY_AFTER_HEADER = True
+# axes.W006 wants 'ip_address' in the lock-out key. Left out on purpose: many Indian mobile users share one
+# carrier IP, so an IP lock would block innocent people. Per-IP floods are stopped by the DRF 'login'
+# throttle (7/min) and nginx limit_req instead.
+SILENCED_SYSTEM_CHECKS = ['axes.W006']
+
+# ── CrowdSec (admin switch: Admin › Settings › Attack protection) ──────────
+# Django asks CrowdSec's Local API whether a visitor's IP is banned. Create the key with:
+#   docker exec addraw-crowdsec cscli bouncers add django-app
+CROWDSEC_LAPI_URL = os.getenv('CROWDSEC_LAPI_URL', '')
+CROWDSEC_BOUNCER_KEY = os.getenv('CROWDSEC_BOUNCER_KEY', '')

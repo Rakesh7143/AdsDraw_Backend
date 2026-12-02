@@ -8,6 +8,9 @@ from decimal import ROUND_DOWN, Decimal
 import os
 from django.db import transaction
 
+from .prize_split import split_prize  # noqa: E402
+
+
 class CustomUser(AbstractUser):
     """
     Custom user model with all required fields
@@ -26,6 +29,8 @@ class CustomUser(AbstractUser):
     referral_count = models.IntegerField(default=0)
     referral_bonus = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     refferred_by = models.CharField(max_length=50, null=True, blank=True)
+    # Optional emails (wins, bonuses, welcome, 'you can withdraw'). Security and payout emails always go out.
+    email_updates = models.BooleanField(default=True)
 
     # Admin bookkeeping. Only the admin in blocked_by may unblock (if that admin is gone, any admin can).
     blocked_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
@@ -158,48 +163,222 @@ class Result(models.Model):
     def __str__(self):
         return f"Result for {self.date}"
     
+    # def calculate_winners(self):
+    #     """
+    #     Pay WINNER_SHARE_PERCENT of the prize pool to the real players who picked the winning
+    #     number, ranked by who picked it first, using the tiered split in app/prize_split.py
+    #     (top 10: 25/20/15/10/8/7/5/2/2/2 %, everyone else shares the rest equally; with 11 or
+    #     fewer winners the same ratio covers the whole pool; with more than 50 everyone gets the
+    #     same). Credits their wallets. Anyone the pool is too small to pay (a share of 0) is not
+    #     recorded as a winner.
+    #     Called inside publish_result's transaction.
+    #     """
+    #     if not self.winning_number:
+    #         return
+    #     from .security import conf
+
+    #     with transaction.atomic():
+    #         # recalculation safety: remove previous rows for this result
+    #         Winner.objects.filter(result=self).delete()
+    #         FakeWinner.objects.filter(result=self).delete()
+
+    #         picks = list(
+    #             PickedNumber.objects.filter(picked_number=self.winning_number, watch_date=self.date)
+    #             .select_related('user').order_by('submitted_at', 'pk')
+    #         )
+    #         # One share per PERSON, not per pick: a user with several picks of the winning
+    #         # number (not possible through the app any more, but old data may have it) still
+    #         # gets one share, so other winners aren't short-changed.
+    #         by_user = {}
+    #         for pick in picks:
+    #             by_user.setdefault(pick.user_id, []).append(pick)
+    #         share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
+    #         payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
+    #         # by_user keeps insertion order = earliest pick first, so index 0 is rank 1
+    #         amounts = [a for a in split_prize(payout_pool, len(by_user)) if a > 0]
+    #         now = timezone.now()
+
+    #         for rank, (user_picks, amount) in enumerate(zip(by_user.values(), amounts), start=1):
+    #             first = user_picks[0]
+    #             for pick in user_picks:
+    #                 pick.is_winner = True
+    #                 pick.prize_amount = amount if pick is first else Decimal('0.00')
+    #                 pick.save(update_fields=['is_winner', 'prize_amount'])
+
+    #             wallet, _ = Wallet.objects.select_for_update().get_or_create(user=first.user)
+    #             wallet.available_balance += amount
+    #             wallet.total_earned += amount
+    #             wallet.save()
+
+    #             Winner.objects.create(
+    #                 user=first.user, result=self, winning_number=self.winning_number,
+    #                 prize_amount=amount, rank=rank, credited=True, credited_at=now,
+    #             )
+
+    #         # Existing real-winner totals
+    #         self.total_winners = len(amounts)
+            
+    #         self.total_distributed = sum(
+    #             amounts,
+    #             Decimal('0.00')
+    #         )
+            
+    #         self.save()
+            
+    #         # Generate demo users only when genuine winners exist
+    #         if len(amounts) > 0:
+    #             # imported here, not at the top: demo_winners imports FakeWinner from this file
+    #             from .demo_winners import generate_fake_winners
+            
+    #             fake_count = generate_fake_winners(
+    #                 result=self,
+    #                 payout_pool=payout_pool
+    #             )
+            
+    #             print(
+    #                 f"Generated {fake_count} demo winners "
+    #                 f"for result {self.id}"
+    #             )
+    
     def calculate_winners(self):
+
         """
-        Share WINNER_SHARE_PERCENT of the prize pool equally between the real players
-        who picked the winning number, and credit their wallets. Nothing else is
-        listed or paid - no generated winners. Called inside publish_result's transaction.
+        Combined winner distribution:
+        1. Demo winners first.
+        2. Genuine winners afterward.
+        3. One prize calculation for all winners.
+        4. Only genuine winners receive wallet credits.
         """
-        if not self.winning_number:
+
+        if self.winning_number is None:
             return
+
         from .security import conf
+        from .demo_winners import generate_fake_winners
 
         with transaction.atomic():
-            # recalculation safety: remove previous rows for this result
+
             Winner.objects.filter(result=self).delete()
             FakeWinner.objects.filter(result=self).delete()
 
+            # 1. Fetch genuine winners
             picks = list(
-                PickedNumber.objects.filter(picked_number=self.winning_number, watch_date=self.date)
+                PickedNumber.objects.filter(
+                    picked_number=self.winning_number,
+                    watch_date=self.date
+                )
                 .select_related('user')
+                .order_by('submitted_at', 'pk')
             )
-            real_count = len(picks)
-            share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
-            payout_pool = (Decimal(str(self.prize_pool)) * share).quantize(Decimal('0.01'))
-            per_winner = (payout_pool / real_count).quantize(Decimal('0.01'), rounding=ROUND_DOWN) if real_count else Decimal('0.00')
-            now = timezone.now()
+
+            by_user = {}
 
             for pick in picks:
-                pick.is_winner = True
-                pick.prize_amount = per_winner
-                pick.save(update_fields=['is_winner', 'prize_amount'])
+                by_user.setdefault(pick.user_id, []).append(pick)
 
-                wallet, _ = Wallet.objects.select_for_update().get_or_create(user=pick.user)
-                wallet.available_balance += per_winner
-                wallet.total_earned += per_winner
-                wallet.save()
+            real_winners = list(by_user.values())
 
-                Winner.objects.create(
-                    user=pick.user, result=self, winning_number=self.winning_number,
-                    prize_amount=per_winner, credited=True, credited_at=now,
-                )
+            # 2. Generate demo winners
+            fake_winners = generate_fake_winners(self)
 
-            self.total_winners = real_count
-            self.total_distributed = per_winner * real_count
+            # 3. Combine: Demo first, Real afterward
+            combined_winners = []
+
+            for fake in fake_winners:
+                combined_winners.append({
+                    'type': 'fake',
+                    'data': fake
+                })
+
+            for user_picks in real_winners:
+                combined_winners.append({
+                    'type': 'real',
+                    'data': user_picks
+                })
+
+            # 4. Calculate one combined prize distribution
+            share = Decimal(conf('WINNER_SHARE_PERCENT')) / Decimal('100')
+
+            payout_pool = (
+                Decimal(str(self.prize_pool)) * share
+            ).quantize(Decimal('0.01'))
+
+            amounts = split_prize(
+                payout_pool,
+                len(combined_winners)
+            )
+
+            now = timezone.now()
+
+            real_distributed = Decimal('0.00')
+
+            # 5. Assign rank and prizes
+            for rank, (winner, amount) in enumerate(
+                zip(combined_winners, amounts),
+                start=1
+            ):
+
+                if winner['type'] == 'fake':
+
+                    fake = winner['data']
+
+                    fake.rank = rank
+                    fake.prize_amount = amount
+
+                    fake.save(
+                        update_fields=['rank', 'prize_amount']
+                    )
+
+                else:
+
+                    user_picks = winner['data']
+                    first = user_picks[0]
+
+                    # Update genuine user's picks
+                    for pick in user_picks:
+
+                        pick.is_winner = True
+
+                        pick.prize_amount = (
+                            amount if pick is first
+                            else Decimal('0.00')
+                        )
+
+                        pick.save(
+                            update_fields=[
+                                'is_winner',
+                                'prize_amount'
+                            ]
+                        )
+
+                    # Credit genuine wallet only
+                    wallet, _ = Wallet.objects.select_for_update().get_or_create(
+                        user=first.user
+                    )
+
+                    wallet.available_balance += amount
+                    wallet.total_earned += amount
+                    wallet.save()
+
+                    # Save genuine winner with combined rank
+                    Winner.objects.create(
+                        user=first.user,
+                        result=self,
+                        winning_number=self.winning_number,
+                        prize_amount=amount,
+                        rank=rank,
+                        credited=True,
+                        credited_at=now,
+                    )
+
+                    real_distributed += amount
+
+            # 6. Update Result
+            self.total_winners = len(combined_winners)
+
+            # Actual wallet credits to genuine users only
+            self.total_distributed = real_distributed
+
             self.save()
 
     def save(self, *args, **kwargs):
@@ -294,6 +473,9 @@ class Winner(models.Model):
         decimal_places=2
     )
 
+    # 1 = picked the winning number first. Decides the prize share (see app/prize_split.py).
+    rank = models.PositiveSmallIntegerField(null=True, blank=True)
+
     credited = models.BooleanField(default=False)
 
     credited_at = models.DateTimeField(
@@ -325,6 +507,8 @@ class AdWatch(models.Model):
     ad_duration = models.IntegerField(default=60)  # seconds
     ad_url = models.CharField(max_length=500, default="ADSTERRA")
     is_completed = models.BooleanField(default=True)
+    # True when Google's server-side verification (AdMob SSV) confirmed this ad was watched
+    ssv_verified = models.BooleanField(default=False)
     
     class Meta:
         db_table = 'ad_watches'
@@ -335,6 +519,32 @@ class AdWatch(models.Model):
     
     def __str__(self):
         return f"{self.user.username} - {self.watch_date}"
+
+
+class AdRewardVerification(models.Model):
+    """
+    One AdMob server-side verification (SSV) callback: Google's signed proof that a user
+    finished a rewarded ad. Each transaction is stored once (replays are ignored) and is
+    used for at most one reward (`consumed_at`).
+    """
+    transaction_id = models.CharField(max_length=128, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True,
+                             related_name='ad_verifications')
+    ad_unit = models.CharField(max_length=64, blank=True, default='')
+    reward_item = models.CharField(max_length=64, blank=True, default='')
+    reward_amount = models.IntegerField(default=0)
+    custom_data = models.CharField(max_length=256, blank=True, default='')
+    received_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    ad_watch = models.OneToOneField(AdWatch, on_delete=models.SET_NULL, null=True, blank=True, related_name='verification')
+
+    class Meta:
+        db_table = 'ad_reward_verifications'
+        ordering = ['-received_at']
+        indexes = [models.Index(fields=['user', 'consumed_at', 'received_at'])]
+
+    def __str__(self):
+        return f"{self.user_id} · {self.transaction_id}"
 
 
 class UserStats(models.Model):
@@ -412,6 +622,15 @@ class WithdrawalRequest(models.Model):
         return f"{self.user.username} - ₹{self.amount} - {self.status}"
 
 
+def payment_proof_path(instance, filename):
+    """
+    Random, unguessable file name. Uploaded files under /media/ are served without a login,
+    so a name like "proof.pdf" or "Screenshot_20260617_222631.jpg" could be guessed by anyone.
+    """
+    ext = os.path.splitext(filename or '')[1].lower()[:10]
+    return f'payment_proofs/{uuid.uuid4().hex}{ext}'
+
+
 # ✅ NEW MODEL: Payment Proof
 class PaymentProof(models.Model):
     withdrawal = models.OneToOneField(
@@ -421,7 +640,7 @@ class PaymentProof(models.Model):
     )
     
     proof_file = models.FileField(
-        upload_to='payment_proofs/',
+        upload_to=payment_proof_path,
         help_text="Screenshot, receipt, or PDF of payment"
     )
     
@@ -498,7 +717,38 @@ class ExtraPickChance(models.Model):
     @property
     def remaining(self):
         return self.total_chances - self.used_chances
-    
+
+    # ── each extra pick unlocks after its own ads ─────────
+    # The spin adds `chances * ADS_PER_EXTRA_CHANCE` to ads_required at the time of the spin,
+    # so ads per pick is read back from the row (an admin changing the setting later doesn't
+    # move the goalposts for a spin already won).
+    @property
+    def ads_per_pick(self):
+        return self.ads_required // self.total_chances if self.total_chances > 0 else 0
+
+    @property
+    def unlocked_chances(self):
+        """How many extra picks are unlocked so far (used or not)."""
+        if self.total_chances <= 0:
+            return 0
+        per = self.ads_per_pick
+        if per <= 0:
+            return self.total_chances  # no ads needed
+        return min(self.total_chances, self.ads_watched // per)
+
+    @property
+    def ready_chances(self):
+        """Unlocked extra picks not used yet."""
+        return max(0, self.unlocked_chances - self.used_chances)
+
+    @property
+    def ads_to_next_unlock(self):
+        """Ads still needed for the next locked extra pick (0 if all are unlocked)."""
+        unlocked = self.unlocked_chances
+        if unlocked >= self.total_chances:
+            return 0
+        return self.ads_per_pick * (unlocked + 1) - self.ads_watched
+
 OTP_VALIDITY_SECONDS = 600   # 10 minutes
 OTP_MAX_ATTEMPTS = 5
 
@@ -611,6 +861,7 @@ class FakeWinner(models.Model):
         related_name='fake_winners'
     )
 
+    # Existing fields
     name = models.CharField(max_length=100)
 
     prize_amount = models.DecimalField(
@@ -620,16 +871,30 @@ class FakeWinner(models.Model):
 
     rank = models.IntegerField()
 
-    created_at = models.DateTimeField(
-        auto_now_add=True
-    )
+    # Generated user details
+    demo_user_id = models.PositiveBigIntegerField(null=True, blank=True)
+    demo_pick_id = models.PositiveBigIntegerField(null=True, blank=True)
+
+    first_name = models.CharField(max_length=100, blank=True, default='')
+    last_name = models.CharField(max_length=100, blank=True, default='')
+    username = models.CharField(max_length=150, blank=True, default='')
+    email = models.EmailField(blank=True, default='')
+    phone_number = models.CharField(max_length=20, blank=True, default='')
+
+    picked_number = models.PositiveIntegerField(null=True, blank=True)
+
+    submitted_at = models.DateTimeField(null=True, blank=True)
+
+    is_winner = models.BooleanField(default=True)
+    is_demo = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['rank']
 
     def __str__(self):
         return f"{self.rank}. {self.name}"
-
 
 
 class LoginEvent(models.Model):
@@ -821,3 +1086,50 @@ class NotificationRead(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['user', 'notification'], name='unique_notification_read')]
+
+
+class UserLocation(models.Model):
+    """
+    Where a user is, roughly, for the admin profile view (fraud checks, regional insight).
+    Two sources, kept separately:
+      ip_*  - looked up from the IP address at sign-in / app open (GeoLite2, no permission needed)
+      gps_* - the phone's own city/state/country, sent only if the user allowed location access
+    Only place names are stored, never coordinates.
+    """
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='location')
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    ip_city = models.CharField(max_length=100, blank=True, default='')
+    ip_region = models.CharField(max_length=100, blank=True, default='')
+    ip_country = models.CharField(max_length=100, blank=True, default='')
+    ip_country_code = models.CharField(max_length=2, blank=True, default='')
+    ip_updated_at = models.DateTimeField(null=True, blank=True)
+    gps_city = models.CharField(max_length=100, blank=True, default='')
+    gps_region = models.CharField(max_length=100, blank=True, default='')
+    gps_country = models.CharField(max_length=100, blank=True, default='')
+    gps_country_code = models.CharField(max_length=2, blank=True, default='')
+    gps_updated_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f'{self.user_id}: {self.gps_city or self.ip_city or "?"}'
+
+
+class EmailOutbox(models.Model):
+    """An email waiting to be sent or retried (app/mail_outbox.py). Deleted once it is sent."""
+    to = models.JSONField()  # list of addresses
+    subject = models.CharField(max_length=300)
+    text = models.TextField()
+    html = models.TextField()
+    attachments = models.JSONField(default=list, blank=True)  # [[file name, path in media storage]]
+    status = models.CharField(max_length=10, default='pending', choices=[('pending', 'Pending'), ('failed', 'Failed')])
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+    last_error = models.CharField(max_length=300, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'unsent email'
+        indexes = [models.Index(fields=['status', 'next_attempt_at'], name='email_outbox_due')]
+
+    def __str__(self):
+        return f'{self.subject} ({self.status})'

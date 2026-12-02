@@ -1,0 +1,6 @@
+# Tell CrowdSec which logs to read: the nginx container's access/error log (via Docker).
+source: docker
+container_name:
+  - addraw-nginx
+labels:
+  type: nginx

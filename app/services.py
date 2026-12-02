@@ -22,6 +22,7 @@ from .models import (
     Wallet,
     WithdrawalRequest,
 )
+from . import mailer
 from .security import conf
 
 logger = logging.getLogger(__name__)
@@ -50,9 +51,11 @@ def _locked_wallet(user):
 def credit_wallet(user, amount):
     """Add earnings to a wallet. Must be called inside transaction.atomic()."""
     wallet = _locked_wallet(user)
+    before = wallet.available_balance
     wallet.available_balance += amount
     wallet.total_earned += amount
     wallet.save(update_fields=['available_balance', 'total_earned', 'updated_at'])
+    mailer.maybe_withdrawal_ready(user, before, wallet.available_balance)  # sent after commit
     return wallet
 
 
@@ -90,16 +93,22 @@ def create_withdrawal_request(user, amount):
         if WithdrawalRequest.objects.filter(user=user, status__in=['pending', 'approved']).exists():
             raise ServiceError('You already have a withdrawal request in progress')
 
-        return WithdrawalRequest.objects.create(
+        withdrawal = WithdrawalRequest.objects.create(
             user=user,
             amount=amount,
             payment_method='upi',
             payment_details=wallet.upi_id,
         )
+        mailer.withdrawal_requested(withdrawal)
+        mailer.withdrawal_requested_admin(withdrawal)
+        return withdrawal
 
 
 def _pay_first_withdrawal_referral_bonus(withdrawal):
-    """Give the referrer a one-time bonus on the referred user's first approved withdrawal."""
+    """
+    Give the referrer a one-time bonus on the referred user's first PAID withdrawal. Not on approval:
+    an approved request can still be rejected (and refunded), which must not leave the bonus behind.
+    """
     bonus = conf('REFERRAL_FIRST_WITHDRAWAL_BONUS')
 
     referral = (
@@ -128,6 +137,7 @@ def _pay_first_withdrawal_referral_bonus(withdrawal):
         reward_type='first_withdrawal',
     )
     withdrawal.first_withdrawal_reward_given = True
+    mailer.referral_bonus(referrer, bonus, 'first_withdrawal', withdrawal.user)
     logger.info("First-withdrawal referral bonus %s credited to user %s", bonus, referrer.pk)
 
 
@@ -150,8 +160,6 @@ def approve_withdrawal(withdrawal_id, admin_user, notify=True):
         wallet.total_withdrawn += withdrawal.amount
         wallet.save(update_fields=['available_balance', 'total_withdrawn', 'updated_at'])
 
-        _pay_first_withdrawal_referral_bonus(withdrawal)
-
         withdrawal.status = 'approved'
         withdrawal.approved_by = admin_user
         withdrawal.approved_at = timezone.now()
@@ -161,6 +169,7 @@ def approve_withdrawal(withdrawal_id, admin_user, notify=True):
             notify_user(withdrawal.user, 'Withdrawal approved',
                         f'Your withdrawal of {_inr(withdrawal.amount)} is approved and will be sent to your UPI soon.',
                         kind='payout', target='payouts')
+            mailer.withdrawal_approved(withdrawal)
         return withdrawal
 
 
@@ -207,6 +216,7 @@ def mark_withdrawal_paid(withdrawal_id, admin_user):
         if withdrawal.status == 'pending':
             withdrawal = approve_withdrawal(withdrawal_id, admin_user, notify=False)
 
+        _pay_first_withdrawal_referral_bonus(withdrawal)
         withdrawal.status = 'paid'
         withdrawal.paid_at = timezone.now()
         withdrawal.save()
@@ -257,6 +267,7 @@ def process_referral_bonus(new_user, referral_code):
         credit_wallet(referrer, bonus)
 
         ReferralReward.objects.create(referral=referral, amount=bonus, reward_type='signup')
+        mailer.referral_bonus(referrer, bonus, 'signup', new_user)
 
     return True
 
@@ -294,6 +305,7 @@ def record_referral_activity(user, day=None):
             referrer.referral_bonus += bonus
             referrer.save(update_fields=['referral_bonus'])
             ReferralReward.objects.create(referral=referral, amount=bonus, reward_type='activity')
+            mailer.referral_bonus(referrer, bonus, 'activity', user)
             referral.activity_reward_paid = True
 
         referral.save()
