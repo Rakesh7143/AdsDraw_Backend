@@ -16,6 +16,7 @@ from .admin_users import (
 from .presence import admin_live_users, presence_ping
 from . import legal as legal_pages
 from .ad_ssv import admob_ssv_callback
+from .cron import cron_tick
 from .notifications import admin_notifications, mark_read, my_notifications, my_unread_count
 from .analytics import admin_analytics
 from .admin_winners import admin_winners
@@ -128,6 +129,8 @@ urlpatterns  = [
     path('api/admin/games/players/<int:user_id>/plays/', admin_games_player_plays, name='admin_games_player_plays'),
     path('api/admin/games/plays/', admin_games_plays, name='admin_games_plays'),
     path('api/admin/games/conversions/', admin_games_conversions, name='admin_games_conversions'),
+    # scheduler for hosts without a scheduler container (cron-job.org -> Render); needs CRON_SECRET
+    path('api/cron/tick/', cron_tick, name='cron_tick'),
     # account & trust
     path('api/app-config/', app_config, name='app_config'),
     path('api/results/history/', result_history, name='result_history'),

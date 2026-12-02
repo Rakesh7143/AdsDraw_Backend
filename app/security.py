@@ -334,7 +334,8 @@ def audit(request, action, target=None, summary='', **details):
 
 # ── maintenance mode ─────────────────────────────────────
 MAINTENANCE_ALLOWED = ('/api/app-config/', '/api/auth/login/', '/api/auth/refresh/', '/api/auth/google/',
-                       '/api/auth/profile/', '/api/admin/', '/api/ads/ssv/')
+                       '/api/auth/profile/', '/api/admin/', '/api/ads/ssv/',
+                       '/api/cron/')  # the scheduler keeps running in maintenance, like the scheduler container
 
 
 class MaintenanceMiddleware:
