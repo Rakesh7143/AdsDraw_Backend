@@ -3874,3 +3874,52 @@ class CronTickTests(TestCase):
     def test_runs_during_maintenance(self):
         from app.security import MAINTENANCE_ALLOWED
         self.assertTrue(self.URL.startswith(MAINTENANCE_ALLOWED))
+
+
+class EnsureAdminCommandTests(TestCase):
+    """manage.py ensure_admin: creates the first admin on a new database, never touches existing ones."""
+
+    def run_cmd(self, **env):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        with mock.patch.dict('os.environ', env):
+            call_command('ensure_admin', stdout=out)
+        return out.getvalue()
+
+    def test_creates_first_admin_that_can_log_in(self):
+        from app.models import CustomUser
+        self.run_cmd(ADMIN_USERNAME='Admin', ADMIN_PASSWORD='Admin@123')
+        admin = CustomUser.objects.get(username='Admin')
+        self.assertTrue(admin.is_superuser and admin.is_staff and admin.check_password('Admin@123'))
+        res = APIClient().post('/api/auth/login/', {'login_input': 'Admin', 'password': 'Admin@123'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data['user']['is_admin'])
+
+    def test_skips_without_password(self):
+        from app.models import CustomUser
+        self.assertIn('skipped', self.run_cmd(ADMIN_USERNAME='Admin', ADMIN_PASSWORD=''))
+        self.assertFalse(CustomUser.objects.filter(is_superuser=True).exists())
+
+    def test_never_changes_a_changed_password_and_never_recreates(self):
+        from app.models import CustomUser
+        self.run_cmd(ADMIN_USERNAME='Admin', ADMIN_PASSWORD='Admin@123')
+        admin = CustomUser.objects.get(username='Admin')
+        admin.set_password('My-New-Strong-Pass-9')
+        admin.save()
+        self.run_cmd(ADMIN_USERNAME='Admin', ADMIN_PASSWORD='Admin@123')  # next deploy
+        admin.refresh_from_db()
+        self.assertTrue(admin.check_password('My-New-Strong-Pass-9'))
+        # Owner made their own admin and deleted "Admin": the next deploy must not bring it back
+        CustomUser.objects.create_superuser(username='owner', email='owner@example.com', password='x-Strong-Pass-1')
+        admin.delete()
+        self.run_cmd(ADMIN_USERNAME='Admin', ADMIN_PASSWORD='Admin@123')
+        self.assertFalse(CustomUser.objects.filter(username='Admin').exists())
+
+    def test_does_not_promote_an_existing_normal_user(self):
+        from app.models import CustomUser
+        CustomUser.objects.create_user(username='admin', email='player@example.com', password='player-pass-1')
+        self.run_cmd(ADMIN_USERNAME='Admin', ADMIN_PASSWORD='Admin@123')
+        player = CustomUser.objects.get(username='admin')
+        self.assertFalse(player.is_superuser)
+        self.assertTrue(player.check_password('player-pass-1'))
