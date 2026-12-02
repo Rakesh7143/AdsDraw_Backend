@@ -73,6 +73,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # Serves static files when there is no nginx in front (Render). Behind nginx it is never reached for /static/.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'app.errors.ApiErrorMiddleware',
     'app.security.AdminIPAllowlistMiddleware',
     'app.security.AttackProtectionMiddleware',
@@ -285,6 +287,16 @@ STATIC_ROOT = BASE_DIR / "static"
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# Static files: WhiteNoise serves them when there is no nginx in front (Render).
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+}
+# Uploads go to Cloudinary only when CLOUDINARY_URL is set (Render).
+# Local development and Docker keep using the media/ folder exactly as now.
+if os.getenv("CLOUDINARY_URL", "").strip():
+    STORAGES["default"] = {"BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage"}
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10485760  # 10MB
 
 
@@ -378,6 +390,12 @@ if DEFAULT_FROM_EMAIL and '<' not in DEFAULT_FROM_EMAIL:
 EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '10'))
 # Send app emails (app/mailer.py) in a background thread after the database commit
 EMAIL_ASYNC = env_bool('EMAIL_ASYNC', True)
+
+# Render's free plan blocks SMTP ports: when BREVO_API_KEY is set, send through Brevo's HTTPS API instead.
+# (Local development and Docker keep using the SMTP settings above.)
+if os.getenv('BREVO_API_KEY', '').strip():
+    EMAIL_BACKEND = 'anymail.backends.brevo.EmailBackend'
+    ANYMAIL = {'BREVO_API_KEY': os.getenv('BREVO_API_KEY')}
 
 # IP -> city/state/country for the admin user profile (MaxMind GeoLite2, free account).
 # Download/refresh the database with:  python manage.py update_geoip

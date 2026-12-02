@@ -3821,3 +3821,56 @@ class SecurityAuditRegressionTests(BaseTestCase):
 
     def test_absurd_amount_is_a_normal_error(self):
         self.assertEqual(self.as_user(self.user).post('/api/withdrawal/', {'amount': '1e40'}, format='json').status_code, 400)
+
+
+class CronTickTests(TestCase):
+    """POST /api/cron/tick/: the scheduler over HTTP for hosts without a scheduler container (Render)."""
+    URL = '/api/cron/tick/'
+
+    def setUp(self):
+        cache.clear()
+
+    def post(self, secret=None):
+        headers = {'HTTP_X_CRON_SECRET': secret} if secret is not None else {}
+        return self.client.post(self.URL, **headers)
+
+    def test_disabled_without_cron_secret(self):
+        with mock.patch.dict('os.environ', {'CRON_SECRET': ''}), mock.patch('app.cron.run_auto_announce') as run:
+            self.assertEqual(self.post('anything').status_code, 404)
+        run.assert_not_called()
+
+    def test_wrong_or_missing_secret_is_404(self):
+        with mock.patch.dict('os.environ', {'CRON_SECRET': 's3cret'}), mock.patch('app.cron.run_auto_announce') as run:
+            self.assertEqual(self.post('wrong').status_code, 404)
+            self.assertEqual(self.post().status_code, 404)
+        run.assert_not_called()
+
+    def test_get_is_not_allowed(self):
+        with mock.patch.dict('os.environ', {'CRON_SECRET': 's3cret'}):
+            self.assertEqual(self.client.get(self.URL, HTTP_X_CRON_SECRET='s3cret').status_code, 405)
+
+    def test_right_secret_runs_one_scheduler_round(self):
+        with mock.patch.dict('os.environ', {'CRON_SECRET': 's3cret'}), \
+                mock.patch('app.cron.run_auto_announce', return_value=None) as run, \
+                mock.patch('app.cron.maybe_run_retention', return_value=False) as retention, \
+                mock.patch('app.cron.mail_outbox.process_due', return_value=2) as mails:
+            res = self.post('s3cret')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {'announced': None, 'retention_started': False, 'emails_sent': 2})
+        run.assert_called_once_with()
+        retention.assert_called_once_with(background=True)
+        mails.assert_called_once_with()
+
+    def test_failed_announce_still_sends_mail_and_answers_500(self):
+        with mock.patch.dict('os.environ', {'CRON_SECRET': 's3cret'}), \
+                mock.patch('app.cron.run_auto_announce', side_effect=RuntimeError('db down')), \
+                mock.patch('app.cron.maybe_run_retention', return_value=False), \
+                mock.patch('app.cron.mail_outbox.process_due', return_value=0) as mails:
+            res = self.post('s3cret')
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(res.json()['announced'], 'error')
+        mails.assert_called_once_with()
+
+    def test_runs_during_maintenance(self):
+        from app.security import MAINTENANCE_ALLOWED
+        self.assertTrue(self.URL.startswith(MAINTENANCE_ALLOWED))
